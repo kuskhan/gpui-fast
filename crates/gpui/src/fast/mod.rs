@@ -33,8 +33,7 @@ pub(crate) mod layers;
 pub(crate) mod layout;
 pub(crate) mod layout_bounds;
 pub(crate) mod layout_key;
-#[cfg(test)]
-mod line_break;
+pub(crate) mod line_break;
 pub(crate) mod list_height_hint;
 pub(crate) mod list_measure;
 pub(crate) mod misc;

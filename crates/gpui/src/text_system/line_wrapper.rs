@@ -515,6 +515,7 @@ impl LineWrapper {
     pub(crate) fn break_indices(text: &str) -> impl Iterator<Item = usize> {
         icu_segmenter::LineSegmenter::new_for_non_complex_scripts(Default::default())
             .segment_str(text)
+            .filter(move |&ix| !crate::fast::line_break::inside_hangul_word(text, ix))
     }
 
     #[inline(always)]

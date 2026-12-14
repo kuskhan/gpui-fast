@@ -1,17 +1,25 @@
-//! Where a line of Chinese or Japanese text may not be wrapped: the rules
-//! gpui-fast used to apply on top of upstream's wrapping, kept as tests.
-//!
-//! A full-width comma or a closing bracket must not open a line of its own
-//! (`非常好` / `，我们一起`), and an opening bracket or quote must not end
-//! one (W3C clreq / jlreq, UAX #14 classes CL, CP, EX, IS, NS and OP).
-//! Upstream now wraps by UAX #14 line breaking, in [`crate::LineWrapper`] for
-//! fragments and truncation and `LineLayout::compute_wrap_boundaries` for
-//! shaped text, which keeps these rules; the tests below check that it still
-//! does, with [`allows_break_between`] as the expectation.
+//! Korean word boundaries and regression tests for CJK punctuation.
+
+/// Suppress optional breaks between Hangul syllables and within mixed words
+/// such as GPUI를. An overlong word can still wrap at a glyph boundary.
+pub(crate) fn inside_hangul_word(text: &str, ix: usize) -> bool {
+    fn hangul(c: char) -> bool {
+        matches!(c, '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '\u{A960}'..='\u{A97F}' | '\u{AC00}'..='\u{D7FF}' | '\u{FFA0}'..='\u{FFDC}')
+    }
+    // Letters and digits of alphabetic scripts (below the CJK blocks).
+    fn wordish(c: char) -> bool {
+        hangul(c) || (c.is_alphanumeric() && (c as u32) < 0x2E80) || matches!(c, '.' | '_' | '-' | '\'')
+    }
+    let (Some(prev), Some(next)) = (text[..ix].chars().next_back(), text[ix..].chars().next()) else {
+        return false;
+    };
+    (hangul(prev) || hangul(next)) && wordish(prev) && wordish(next)
+}
 
 /// Whether a line may wrap between `prev` and `c`, two characters with no
 /// space between them, in text that otherwise breaks between any two
 /// characters.
+#[cfg(test)]
 pub(crate) fn allows_break_between(prev: char, c: char) -> bool {
     !never_starts_line(c)
         && !never_ends_line(prev)
@@ -23,12 +31,14 @@ pub(crate) fn allows_break_between(prev: char, c: char) -> bool {
 /// full-width form would (UAX #14 classes CL, CP, EX, IS and PO): `你好,世界`.
 /// After Latin text a break before it stays, since that is what lets a long
 /// path or URL wrap.
+#[cfg(test)]
 fn closes_cjk_text(c: char) -> bool {
     matches!(c, ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '%')
 }
 
 /// Han, kana, Hangul and full-width forms, the scripts that wrap between
 /// characters rather than at spaces.
+#[cfg(test)]
 fn is_cjk(c: char) -> bool {
     matches!(
         c,
@@ -44,6 +54,7 @@ fn is_cjk(c: char) -> bool {
 
 /// Closing and full-width punctuation that must stay at the end of the line
 /// before it (clreq's 行首禁则).
+#[cfg(test)]
 fn never_starts_line(c: char) -> bool {
     matches!(
         c,
@@ -69,6 +80,7 @@ fn never_starts_line(c: char) -> bool {
 /// is followed by a letter, nothing changes, while `(` no longer ends a line
 /// before the CJK text it opens. ASCII closing punctuation is left out, since
 /// a break before `)` or `?` is what lets a long path or URL wrap at all.
+#[cfg(test)]
 fn never_ends_line(c: char) -> bool {
     matches!(
         c,
@@ -104,6 +116,20 @@ mod tests {
         WindowTextSystem, font, point, px,
     };
     use std::sync::Arc;
+
+    #[test]
+    fn korean_words_stay_together_at_optional_breaks() {
+        let breaks = |text: &str| -> Vec<usize> {
+            LineWrapper::break_indices(text).filter(|&ix| ix > 0 && ix < text.len()).collect()
+        };
+        assert_eq!(breaks("한국어 문서를 편집합니다"), ["한국어 ".len(), "한국어 문서를 ".len()]);
+        assert_eq!(breaks("GPUI를 써요"), ["GPUI를 ".len()]);
+        assert_eq!(breaks("ㅋㅋㅋ 좋아요"), ["ㅋㅋㅋ ".len()]);
+        assert_eq!(breaks("かな。한국어"), [3, "かな。".len()]);
+        assert_eq!(breaks("تحديث البرنامج"), ["تحديث ".len()]);
+        assert_eq!(breaks("שלום עולם"), ["שלום ".len()]);
+        assert_eq!(breaks("가\n나"), ["가\n".len()]);
+    }
 
     const SENTENCE: &str = "今天的天气非常好，我们一起去公园散步吧。";
     const MIXED: &str = "我用（Rust）重写了程序：速度提升了８％，超出预期……「渲染」部分表现亮眼——尤其是《文档》提到的部分。";
