@@ -28,3 +28,5 @@ mod truncation_tests;
 
 #[cfg(feature = "font-kit")]
 pub(crate) mod synthetic_italic;
+#[cfg(feature = "font-kit")]
+pub(crate) mod synthetic_bold;

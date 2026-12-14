@@ -26,6 +26,10 @@ name = "content_mask"
 required-features = ["fast"]
 
 [[example]]
+name = "apple_synthetic_bold"
+required-features = ["fast"]
+
+[[example]]
 name = "rotated_text"
 required-features = ["fast"]
 

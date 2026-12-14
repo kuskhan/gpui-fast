@@ -87,6 +87,7 @@ struct AppleTextSystemState {
     /// CoreText rebuilds its glyph advance cache for every new `CTFont`, so `layout_line`
     /// keeps the fonts it sets instead of making a fresh one for each run of each line.
     sized_fonts: FxHashMap<(FontId, u32), CTFont>,
+    fast_bold: crate::fast::synthetic_bold::Bold,
     italics: crate::fast::synthetic_italic::Italics,
     fast_sized_fonts: crate::fast::text_system::SizedFonts,
     color_bitmap_fonts: crate::fast::color_bitmap_fonts::ColorBitmapFonts,
@@ -108,6 +109,7 @@ impl AppleTextSystem {
             has_color_glyphs: Vec::new(),
             tab_paragraph_styles: FxHashMap::default(),
             sized_fonts: FxHashMap::default(),
+            fast_bold: crate::fast::synthetic_bold::Bold::default(),
             italics: crate::fast::synthetic_italic::Italics::default(),
             fast_sized_fonts: crate::fast::text_system::SizedFonts::default(),
             color_bitmap_fonts: crate::fast::color_bitmap_fonts::ColorBitmapFonts::default(),
@@ -196,11 +198,8 @@ impl PlatformTextSystem for AppleTextSystem {
 
             let base = candidates[ix];
             let state = &mut *lock;
-            let font_id = state.italics.select(
-                &mut state.fonts,
-                base,
-                crate::fast::synthetic_italic::requested(font.style),
-            );
+            let fast_colour = state.is_emoji(base);
+            let font_id = crate::fast::synthetic_bold::Bold::request(&mut state.fast_bold, &mut state.fonts, &mut state.italics, &mut state.has_color_glyphs, base, font, candidate_properties[ix].weight.0, fast_colour);
             lock.font_selections.insert(font.clone(), font_id);
             Ok(font_id)
         }
@@ -451,7 +450,7 @@ impl AppleTextSystemState {
         let font = &self.fonts[params.font_id.0];
         let scale = crate::fast::synthetic_italic::raster_transform(
             params.scale_factor,
-            self.italics.contains(params.font_id),
+            crate::fast::synthetic_bold::Bold::italic(&self.fast_bold, &self.italics, params.font_id),
         );
         let bounds: Bounds<DevicePixels> = bounds_from_rect_i(font.raster_bounds(
             params.glyph_id.0,
@@ -462,7 +461,7 @@ impl AppleTextSystemState {
         )?);
 
         // Expand the bounds by 1 pixel on each side to give CG room for anti-aliasing.
-        Ok(bounds.dilate(DevicePixels(1)))
+        Ok(bounds.dilate(crate::fast::synthetic_bold::Bold::margin(&self.fast_bold, params)))
     }
 
     fn rasterize_glyph(
@@ -540,10 +539,11 @@ impl AppleTextSystemState {
                 crate::fast::text_system::smooth_undilated(&cx, font_smoothing_allowed_by_user());
                 cx.set_gray_fill_color(0.0, 1.0);
             }
+            crate::fast::synthetic_bold::Bold::set_drawing_mode(&self.fast_bold, params.font_id, params.font_size.into(), &cx);
             crate::fast::synthetic_italic::sized(
                 &self.fonts[params.font_id.0],
                 f32::from(params.font_size).into(),
-                self.italics.contains(params.font_id),
+                crate::fast::synthetic_bold::Bold::italic(&self.fast_bold, &self.italics, params.font_id),
             )
             .draw_glyphs(
                 &[params.glyph_id.0 as CGGlyph],
@@ -583,6 +583,7 @@ impl AppleTextSystemState {
     fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
         // Construct the attributed string, converting UTF8 ranges to UTF16 ranges.
         let mut string = CFMutableAttributedString::new();
+        let mut fast_weights = crate::fast::synthetic_bold::Ranges::new();
         let mut italic_ranges = Vec::new(); // crate::fast::synthetic_italic fallback runs
         let mut max_ascent = 0.0f32;
         let mut max_descent = 0.0f32;
@@ -604,11 +605,12 @@ impl AppleTextSystemState {
                 string.replace_str(&CFString::new(text_run), CFRange::init(utf16_start, 0));
                 let utf16_end = string.char_len();
 
+                crate::fast::synthetic_bold::Bold::record(&mut self.fast_bold, &mut fast_weights, &self.fonts, run.font_id, utf16_start..utf16_end);
                 crate::fast::synthetic_italic::record_range(
                     &mut italic_ranges,
                     utf16_start..utf16_end,
                     &self.fonts[run.font_id.0],
-                    self.italics.contains(run.font_id),
+                    crate::fast::synthetic_bold::Bold::italic(&self.fast_bold, &self.italics, run.font_id),
                 );
                 let length = utf16_end - utf16_start;
                 let cf_range = CFRange::init(utf16_start, length);
@@ -628,7 +630,7 @@ impl AppleTextSystemState {
                     string.set_attribute(
                         cf_range,
                         kCTFontAttributeName,
-                        &if self.italics.contains(run.font_id) {
+                        &if crate::fast::synthetic_bold::Bold::italic(&self.fast_bold, &self.italics, run.font_id) {
                             crate::fast::text_system::SizedFonts::get(
                                 &mut self.fast_sized_fonts,
                                 run.font_id,
@@ -714,6 +716,8 @@ impl AppleTextSystemState {
             let synthesize = italic && !self.is_emoji(base);
             let font_id = self.italics.select(&mut self.fonts, base, synthesize); // crate::fast::synthetic_italic
 
+            let fast_colour = self.is_emoji(base);
+            let font_id = crate::fast::synthetic_bold::Bold::shaped(&mut self.fast_bold, &mut self.fonts, &mut self.has_color_glyphs, font_id, &fast_weights, run.string_indices().first(), fast_colour);
             let glyphs = match runs.last_mut() {
                 Some(run) if run.font_id == font_id => &mut run.glyphs,
                 _ => {
