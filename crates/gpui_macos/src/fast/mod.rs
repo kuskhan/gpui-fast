@@ -14,3 +14,4 @@ pub(crate) mod menu;
 pub(crate) mod missed_present;
 pub(crate) mod popup_host;
 pub(crate) mod restart;
+pub(crate) mod option_shortcut;

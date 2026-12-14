@@ -709,6 +709,7 @@ mod tests {
             keys: Vec::new(),
             presses: Vec::new(),
             paints_native_view_twice: false,
+            fast_option_mark: false,
             unmark_count: 0,
         });
         cx.run_until_parked();
@@ -744,6 +745,8 @@ mod tests {
         assert_eq!(unmark_count, 1);
     }
 
+    include!("../fast/option_shortcut_tests.rs");
+
     actions!(native_view_tests, [Reserved, Ordinary]);
 
     struct TestView {
@@ -757,6 +760,7 @@ mod tests {
         /// How many times the input handler of the "cover" element was told to
         /// end its composition.
         unmark_count: usize,
+        fast_option_mark: bool,
     }
 
     impl Render for TestView {
@@ -857,8 +861,8 @@ mod tests {
             None
         }
 
-        fn marked_text_range(&mut self, _: &mut Window, _: &mut App) -> Option<Range<usize>> {
-            None
+        fn marked_text_range(&mut self, _: &mut Window, cx: &mut App) -> Option<Range<usize>> {
+            fast_option_mark(self.view.read(cx))
         }
 
         fn text_for_range(
@@ -921,6 +925,7 @@ mod tests {
             keys: Vec::new(),
             presses: Vec::new(),
             paints_native_view_twice: false,
+            fast_option_mark: false,
             unmark_count: 0,
         })
     }

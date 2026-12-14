@@ -3049,6 +3049,9 @@ extern "C" fn handle_key_event(
                     .flatten()
                     .is_some();
 
+            if let Some(result) = crate::fast::option_shortcut::offer(this, native_event, &key_down_event, is_composing, run_callback) {
+                return result;
+            }
             // If we're composing, send the key to the input handler first;
             // otherwise we only send to the input handler if we don't have a matching binding.
             // The input handler may call `do_command_by_selector` if it doesn't know how to handle
@@ -4267,7 +4270,7 @@ fn drag_event_position(
     convert_mouse_position(drag_location, window_state.lock().content_size().height)
 }
 
-fn with_input_handler<F, R>(window: &AnyObject, f: F) -> Option<R>
+pub(crate) fn with_input_handler<F, R>(window: &AnyObject, f: F) -> Option<R>
 where
     F: FnOnce(&mut PlatformInputHandler) -> R,
 {

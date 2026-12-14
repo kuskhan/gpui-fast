@@ -57,3 +57,4 @@ pub(crate) mod truncation;
 
 #[cfg(test)]
 mod tests;
+pub(crate) mod option_shortcut;
