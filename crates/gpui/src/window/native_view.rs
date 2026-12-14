@@ -301,12 +301,7 @@ impl Window {
         if self.native_view_for_focus(focus).is_none() {
             return;
         }
-        self.defer(cx, |window, cx| {
-            if let Some(mut input_handler) = window.platform_window.take_input_handler() {
-                input_handler.unmark_text_during_update(window, cx);
-                window.platform_window.set_input_handler(input_handler);
-            }
-        });
+        crate::fast::native_mark::queue(self, cx);
     }
 
     fn native_view_for_focus(&self, focus: FocusId) -> Option<NativeViewId> {
@@ -743,6 +738,8 @@ mod tests {
         let unmark_count = window.update(cx, |view, _, _| view.unmark_count).unwrap();
         assert_eq!(unmark_count, 1);
     }
+
+    include!("../fast/native_mark_tests.rs");
 
     actions!(native_view_tests, [Reserved, Ordinary]);
 

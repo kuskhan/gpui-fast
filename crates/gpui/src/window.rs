@@ -1553,6 +1553,7 @@ pub struct Window {
     pub(crate) refreshing: bool,
     pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
     pub(crate) focus: Option<FocusId>,
+    pub(crate) native_mark: crate::fast::native_mark::Pending,
     focus_enabled: bool,
     /// Incremented every time focus moves. Used to invalidate a
     /// pending keyboard activation state when focus changes.
@@ -2765,6 +2766,7 @@ impl Window {
             refreshing: false,
             activation_observers: SingleSubscriberSet::new(),
             focus: None,
+            native_mark: crate::fast::native_mark::Pending::default(),
             focus_enabled: true,
             focus_generation: 0,
             pending_input: None,
@@ -4221,6 +4223,7 @@ impl Window {
         self.dirty_views.clear();
         self.next_frame.window_active = self.active.get();
 
+        let fast_unmarked = crate::fast::native_mark::before_handoff(self, cx);
         // Register requested input handler with the platform window.
         // Use .take() instead of .pop() to preserve Vec length, so that cached
         // paint_range indices remain valid for reuse_paint on the next frame.
@@ -4316,7 +4319,7 @@ impl Window {
         // panel). `Window::focus` suppresses `refresh` while a draw is in progress, so
         // schedule another frame here to render the new focus state and dispatch the
         // resulting focus events.
-        if self.focus != focus_before_listeners {
+        if fast_unmarked || self.focus != focus_before_listeners {
             self.refresh();
         }
         self.needs_present.set(true);
