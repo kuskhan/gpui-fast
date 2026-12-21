@@ -111,7 +111,8 @@ impl ShapedGlyphs {
         self.glyphs
     }
 
-    pub(crate) fn positions_mut(&mut self) -> impl Iterator<Item = &mut Point<Pixels>> {
+    /// Edit glyph positions without altering the indices or their paint order.
+    pub fn positions_mut(&mut self) -> impl Iterator<Item = &mut Point<Pixels>> {
         self.glyphs.iter_mut().map(|glyph| &mut glyph.position)
     }
 
