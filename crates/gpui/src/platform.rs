@@ -1238,6 +1238,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn capslock(&self) -> Capslock;
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler);
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler>;
+
+    /// Whether GPUI can explicitly finish the platform's marked text.
+    fn supports_composition_finish(&self) -> bool { false }
+
+    /// Ask the platform to dismiss its marked text after the GPUI handler finished it.
+    fn discard_native_marked_text(&self) {}
+
     /// Apply the focused text region's [`TextInputConfiguration`] to the
     /// platform's text input session (e.g. attributes of the hidden editable
     /// element on web). Called only when the configuration changes, because
@@ -2191,6 +2198,15 @@ impl From<TileId> for etagere::AllocId {
     }
 }
 
+/// How to finish the marked text of the presently focused input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompositionEnd {
+    /// Keep the marked text as ordinary text.
+    Commit,
+    /// Remove the marked text from the document.
+    Cancel,
+}
+
 #[expect(missing_docs)]
 pub struct PlatformInputHandler {
     cx: AsyncWindowContext,
@@ -2290,6 +2306,17 @@ impl PlatformInputHandler {
                 )
             })
             .ok();
+    }
+
+    pub(crate) fn finish_composition_during_update(
+        &mut self, end: CompositionEnd, window: &mut Window, cx: &mut App,
+    ) -> bool {
+        let Some(marked) = self.handler.marked_text_range(window, cx) else { return false };
+        match end {
+            CompositionEnd::Commit => self.handler.unmark_text(window, cx),
+            CompositionEnd::Cancel => self.handler.replace_text_in_range(Some(marked), "", window, cx),
+        }
+        true
     }
 
     #[cfg_attr(target_os = "windows", allow(dead_code))]

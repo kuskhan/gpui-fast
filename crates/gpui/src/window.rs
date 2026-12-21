@@ -1649,6 +1649,8 @@ pub struct Window {
     pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
     pub(crate) focus: Option<FocusId>,
     focus_enabled: bool,
+    commit_composition_on_focus_change: bool,
+    composition_end: Option<(FocusId, crate::CompositionEnd, bool)>,
     /// Incremented every time focus moves. Used to invalidate a
     /// pending keyboard activation state when focus changes.
     pub(crate) focus_generation: u64,
@@ -2859,6 +2861,8 @@ impl Window {
             activation_observers: SingleSubscriberSet::new(),
             focus: None,
             focus_enabled: true,
+            commit_composition_on_focus_change: false,
+            composition_end: None,
             focus_generation: 0,
             pending_input: None,
             pending_modifier: ModifierState::default(),
@@ -3127,13 +3131,68 @@ impl Window {
         })
     }
 
+    /// Commit the old input's composition whenever focus leaves it in this window.
+    pub fn set_commit_composition_on_focus_change(&mut self, commit: bool) {
+        self.commit_composition_on_focus_change = commit;
+    }
+
+    /// Finish the focused input's marked text. This queues work until the input
+    /// entity can be updated. Other platforms ignore the request until supported.
+    pub fn finish_composition(&mut self, end: crate::CompositionEnd, cx: &mut App) {
+        self.request_composition_end(end, false, cx);
+    }
+
+    fn request_composition_end(&mut self, end: crate::CompositionEnd, on_focus_change: bool, cx: &mut App) {
+        if !self.platform_window.supports_composition_finish() { return }
+        if self.composition_end.is_some() && on_focus_change { return }
+        if let Some(focus) = self.focus {
+            self.composition_end = Some((focus, end, on_focus_change));
+            self.defer(cx, |window, cx| window.complete_composition(cx));
+        }
+    }
+
+    fn complete_composition(&mut self, cx: &mut App) {
+        let Some((focus, end, on_focus_change)) = self.composition_end.take() else { return };
+        if on_focus_change && self.focus == Some(focus) { return }
+
+        let mut installed = self.platform_window.take_input_handler();
+        let next_slot = self.next_frame.input_handlers.iter().position(|slot| {
+            slot.as_ref().is_some_and(|input| input.focus_id() == Some(focus))
+        });
+        let old_slot = self.rendered_frame.input_handlers.iter().position(|slot| {
+            slot.as_ref().is_some_and(|input| input.focus_id() == Some(focus))
+        });
+        let mut cached = match (next_slot, old_slot) {
+            (Some(index), _) => self.next_frame.input_handlers[index].take(),
+            (None, Some(index)) => self.rendered_frame.input_handlers[index].take(),
+            (None, None) => None,
+        };
+        let selected = installed.as_mut().filter(|input| input.focus_id() == Some(focus)).or(cached.as_mut());
+        // With the handler detached, resetting the platform context cannot
+        // commit the marked text a second time through its native callback.
+        if let Some(input) = selected && input.finish_composition_during_update(end, self, cx) {
+            self.platform_window.discard_native_marked_text();
+            self.refresh();
+        }
+        match (next_slot, old_slot) {
+            (Some(index), _) => self.next_frame.input_handlers[index] = cached,
+            (None, Some(index)) => self.rendered_frame.input_handlers[index] = cached,
+            (None, None) => {}
+        }
+        if let Some(input) = installed { self.platform_window.set_input_handler(input); }
+    }
+
     /// Move focus to the element associated with the given [`FocusHandle`].
     pub fn focus(&mut self, handle: &FocusHandle, cx: &mut App) {
         if !self.focus_enabled || self.focus == Some(handle.id) {
             return;
         }
 
-        self.end_composition_before_focusing_native_view(handle.id, cx);
+        if self.commit_composition_on_focus_change {
+            self.request_composition_end(crate::CompositionEnd::Commit, true, cx);
+        } else {
+            self.end_composition_before_focusing_native_view(handle.id, cx);
+        }
         self.focus = Some(handle.id);
         self.sync_native_view_focus();
         self.focus_generation = self.focus_generation.wrapping_add(1);
@@ -3152,6 +3211,9 @@ impl Window {
 
         if self.focus.is_some() {
             self.focus_generation = self.focus_generation.wrapping_add(1);
+        }
+        if self.commit_composition_on_focus_change {
+            self.request_composition_end(crate::CompositionEnd::Commit, true, cx);
         }
         self.focus = None;
         self.sync_native_view_focus();
@@ -4364,6 +4426,10 @@ impl Window {
         }
         self.dirty_views.clear();
         self.next_frame.window_active = self.active.get();
+
+        // Focus can move during layout. The old frame's input handler is still
+        // available here, before registering the new frame's input handler.
+        self.complete_composition(cx);
 
         // Register requested input handler with the platform window.
         // Use .take() instead of .pop() to preserve Vec length, so that cached
