@@ -256,6 +256,31 @@ impl CosmicTextSystem {
 }
 
 impl PlatformTextSystem for CosmicTextSystem {
+    // Swash returns an unscaled outline, with y up in font units.
+    fn glyph_outline(&self, font_id: FontId, glyph_id: GlyphId) -> Option<Vec<gpui::GlyphOutlineCmd>> {
+        use gpui::GlyphOutlineCmd as C;
+        use swash::zeno::{Command, PathData};
+        let state = self.0.read();
+        let font = &state.loaded_fonts.get(font_id.0)?.font;
+        let glyph = u16::try_from(glyph_id.0).ok()?;
+        let mut ctx = swash::scale::ScaleContext::new();
+        let outline = ctx.builder(font.as_swash()).build().scale_outline(glyph)?;
+        let p = |v: swash::zeno::Vector| [v.x, v.y];
+        Some(
+            outline
+                .path()
+                .commands()
+                .map(|c| match c {
+                    Command::MoveTo(a) => C::MoveTo(p(a)),
+                    Command::LineTo(a) => C::LineTo(p(a)),
+                    Command::QuadTo(a, b) => C::QuadTo(p(a), p(b)),
+                    Command::CurveTo(a, b, c) => C::CubicTo(p(a), p(b), p(c)),
+                    Command::Close => C::Close,
+                })
+                .collect(),
+        )
+    }
+
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.0.write().add_fonts(fonts)
     }
