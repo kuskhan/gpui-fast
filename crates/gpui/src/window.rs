@@ -8000,6 +8000,17 @@ impl Window {
             .collect()
     }
 
+    /// Returns whether any key context in the last rendered frame matches the
+    /// predicate, including contexts outside the focused element's path.
+    pub fn has_rendered_key_context(&self, matches: impl FnMut(&KeyContext) -> bool) -> bool {
+        self.rendered_frame
+            .dispatch_tree
+            .nodes
+            .iter()
+            .filter_map(|node| node.context.as_ref())
+            .any(matches)
+    }
+
     /// Returns all available actions for the focused element.
     pub fn available_actions(&self, cx: &App) -> Vec<Box<dyn Action>> {
         let node_id = self.focus_node_id_in_rendered_frame(self.focus);
@@ -9153,6 +9164,47 @@ mod tests {
         WindowAppearance, WindowBounds, WindowOptions, canvas, div, hsla, point,
         prelude::FluentBuilder as _, px, size,
     };
+
+    #[gpui::test]
+    fn test_rendered_key_context_outside_the_focus_path(cx: &mut TestAppContext) {
+        struct Layers {
+            trigger: FocusHandle,
+            menu_open: bool,
+        }
+
+        impl Render for Layers {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .child(div().id("trigger").track_focus(&self.trigger))
+                    .when(self.menu_open, |root| {
+                        root.child(div().key_context("TestMenu"))
+                    })
+            }
+        }
+
+        let (layers, window) = cx.add_window_view(|window, cx| {
+            let trigger = cx.focus_handle();
+            window.focus(&trigger, cx);
+            Layers {
+                trigger,
+                menu_open: true,
+            }
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(!window.context_stack().iter().any(|c| c.contains("TestMenu")));
+            assert!(window.has_rendered_key_context(|c| c.contains("TestMenu")));
+        });
+
+        layers.update(window, |layers, cx| {
+            layers.menu_open = false;
+            cx.notify();
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(!window.has_rendered_key_context(|c| c.contains("TestMenu")));
+        });
+    }
 
     #[gpui::test]
     async fn test_focus_handle_release(cx: &mut TestAppContext) {
