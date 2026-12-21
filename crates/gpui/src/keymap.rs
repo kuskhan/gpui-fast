@@ -349,6 +349,20 @@ mod tests {
     );
 
     #[test]
+    fn unmapped_binding_preserves_each_key_for_the_requested_os() {
+        use gpui::OperatingSystem;
+        use std::rc::Rc;
+        let predicate = Rc::new(KeyBindingContextPredicate::parse("editor").unwrap());
+        for (os, first) in [(OperatingSystem::Mac, "cmd-k"), (OperatingSystem::Windows, "ctrl-k")] {
+            let binding = KeyBinding::load_unmapped("secondary-k alt-x", Box::new(ActionAlpha {}), Some(predicate.clone()), Some("input".into()), os).unwrap();
+            let expected = [first, "alt-x"].map(|key| Keystroke::parse_with_os(key, os).unwrap());
+            assert!(binding.keystrokes().iter().map(|key| key.as_keystroke()).eq(expected.iter()));
+            assert!(Rc::ptr_eq(&binding.predicate().unwrap(), &predicate));
+            assert_eq!(binding.action_input().as_deref(), Some("input"));
+        }
+    }
+
+    #[test]
     fn test_keymap() {
         let bindings = [
             KeyBinding::new("ctrl-a", ActionAlpha {}, None),
