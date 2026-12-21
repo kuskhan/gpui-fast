@@ -476,27 +476,20 @@ impl Platform for WebPlatform {
 
     fn prompt_for_paths(
         &self,
-        _options: PathPromptOptions,
+        options: PathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
         let (tx, rx) = oneshot::channel();
-        tx.send(Err(anyhow::anyhow!(
-            "prompt_for_paths is not supported on the web"
-        )))
-        .ok();
+        crate::files::pick(options, tx);
         rx
     }
 
     fn prompt_for_new_path(
         &self,
         _directory: &Path,
-        _suggested_name: Option<&str>,
+        suggested_name: Option<&str>,
     ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
         let (sender, receiver) = oneshot::channel();
-        sender
-            .send(Err(anyhow::anyhow!(
-                "prompt_for_new_path is not supported on the web"
-            )))
-            .ok();
+        sender.send(crate::files::save_path(suggested_name)).ok();
         receiver
     }
 
@@ -613,7 +606,7 @@ impl Platform for WebPlatform {
     }
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
-        None
+        crate::files::clipboard()
     }
 
     fn read_from_clipboard_async(&self) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
@@ -678,6 +671,7 @@ impl Platform for WebPlatform {
     }
 
     fn write_to_clipboard(&self, item: ClipboardItem) {
+        crate::files::set_clipboard(item.clone(), false);
         if let Some(text) = item.text()
             && let Some(window) = web_sys::window()
         {
