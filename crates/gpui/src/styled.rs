@@ -757,6 +757,12 @@ pub trait Styled: Sized {
         self
     }
 
+    /// Sets explicit pixel widths for the grid columns of this element.
+    fn grid_col_widths(mut self, widths: Vec<f32>) -> Self {
+        self.style().grid_col_widths = Some(widths.into());
+        self
+    }
+
     /// Sets the grid columns with min-content minimum sizing.
     /// Unlike grid_cols, it won't shrink to width 0 in AvailableSpace::MinContent constraints.
     fn grid_cols_min_content(mut self, cols: u16) -> Self {
