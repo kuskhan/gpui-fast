@@ -33,7 +33,7 @@
 //! hitboxes are.
 
 use crate::{
-    Bounds, FocusId, PaintIndex, Pixels, Point, PrepaintStateIndex, Window, point,
+    Bounds, FocusId, PaintIndex, Pixels, Point, PrepaintStateIndex, Window,
     window::a11y::{A11y, A11yActionListener, A11yNodeBuilder, A11ySubtreeBuilder},
 };
 use accesskit::{Action, NodeId};
@@ -690,6 +690,7 @@ impl CapturedAt {
 /// its visible part (centre first, then a 3x3 grid) where hit testing
 /// reaches that hitbox; if there is none, nothing is clicked
 /// (gpui-kit#3658).
+#[cfg(not(target_family = "wasm"))]
 pub(crate) fn click_position(window: &Window, node: accesskit::NodeId) -> Option<Point<Pixels>> {
     let bounds = window.a11y.node_bounds.get(&node).copied()?;
     let frame = &window.rendered_frame;
@@ -718,7 +719,7 @@ pub(crate) fn click_position(window: &Window, node: accesskit::NodeId) -> Option
     );
     candidates
         .map(|(x, y)| {
-            point(
+            crate::point(
                 visible.origin.x + visible.size.width * x,
                 visible.origin.y + visible.size.height * y,
             )
