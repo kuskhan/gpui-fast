@@ -233,6 +233,35 @@ impl CosmicTextSystem {
         }))
     }
 
+    /// Loads the Android system font directories, with Korean and Japanese
+    /// fallback faces selected from the system locale.
+    #[cfg(target_os = "android")]
+    pub fn new_android(system_font_fallback: &str, locale: &str) -> Self {
+        let mut db = cosmic_text::fontdb::Database::new();
+        for dir in ["/system/fonts", "/product/fonts", "/system_ext/fonts"] {
+            db.load_fonts_dir(dir);
+        }
+        db.set_sans_serif_family("Roboto");
+        db.set_monospace_family("Droid Sans Mono");
+        let font_system = FontSystem::new_with_locale_and_db_and_fallback(
+            locale.to_string(),
+            db,
+            AndroidFallback,
+        );
+        Self(RwLock::new(CosmicTextSystemState {
+            font_system,
+            scratch: ShapeBuffer::default(),
+            swash_scale_context: ScaleContext::new(),
+            pending_glyph_images: FxHashMap::default(),
+            loaded_fonts: Vec::new(),
+            loaded_font_ids_by_key: FxHashMap::default(),
+            synthetic_italic: crate::fast::synthetic_italic::Twins::default(),
+            font_ids_by_family_cache: FxHashMap::default(),
+            system_font_fallback: system_font_fallback.to_string(),
+            missing_glyph_sink: None,
+        }))
+    }
+
     pub fn new_without_system_fonts(system_font_fallback: &str) -> Self {
         let font_system = FontSystem::new_with_locale_and_db(
             "en-US".to_string(),
@@ -2048,5 +2077,47 @@ mod tests {
         let covers = |_: FontId, _: char| true;
         let spans = compute_run_spans("anything", 3, 0, primary, &fb, &covers);
         assert!(spans.is_empty());
+    }
+}
+
+/// Android system font families (frameworks/base/data/fonts/fonts.xml).
+#[cfg(target_os = "android")]
+struct AndroidFallback;
+
+#[cfg(target_os = "android")]
+impl cosmic_text::Fallback for AndroidFallback {
+    fn common_fallback(&self) -> &[&'static str] {
+        &["Roboto", "Noto Sans Symbols", "Noto Sans Symbols 2", "Noto Color Emoji"]
+    }
+
+    fn forbidden_fallback(&self) -> &[&'static str] {
+        &[]
+    }
+
+    fn script_fallback(&self, script: unicode_script::Script, locale: &str) -> &[&'static str] {
+        use unicode_script::Script as S;
+        let cjk: &'static [&'static str] = match locale {
+            l if l.starts_with("ja") => &["Noto Sans CJK JP"],
+            l if l.starts_with("ko") => &["Noto Sans CJK KR"],
+            _ => &[],
+        };
+        match script {
+            S::Han => cjk,
+            S::Hiragana | S::Katakana => &["Noto Sans CJK JP"],
+            S::Hangul => &["Noto Sans CJK KR"],
+            S::Arabic => &["Noto Naskh Arabic"],
+            S::Hebrew => &["Noto Sans Hebrew"],
+            S::Thai => &["Noto Sans Thai"],
+            S::Devanagari => &["Noto Sans Devanagari"],
+            S::Bengali => &["Noto Sans Bengali"],
+            S::Tamil => &["Noto Sans Tamil"],
+            S::Armenian => &["Noto Sans Armenian"],
+            S::Georgian => &["Noto Sans Georgian"],
+            S::Ethiopic => &["Noto Sans Ethiopic"],
+            S::Khmer => &["Noto Sans Khmer"],
+            S::Lao => &["Noto Sans Lao"],
+            S::Myanmar => &["Noto Sans Myanmar"],
+            _ => &[],
+        }
     }
 }
