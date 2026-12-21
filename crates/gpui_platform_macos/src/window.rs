@@ -679,6 +679,7 @@ pub(crate) struct MacWindowState {
     pub(crate) renderer: renderer::Renderer,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     pub(crate) event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
+    composing_shortcut_callback: Option<Box<dyn FnMut(KeyDownEvent) -> bool>>,
     activate_callback: Option<Box<dyn FnMut(bool)>>,
     visibility_callback: Option<Box<dyn FnMut(WindowVisibility)>>,
     // `None` until a callback is registered, so notifications during
@@ -1223,6 +1224,7 @@ impl MacWindow {
                     renderer,
                     request_frame_callback: None,
                     event_callback: None,
+                    composing_shortcut_callback: None,
                     activate_callback: None,
                     visibility_callback: None,
                     last_visibility: None,
@@ -2206,6 +2208,10 @@ impl PlatformWindow for MacWindow {
         self.0.as_ref().lock().event_callback = Some(callback);
     }
 
+    fn on_composing_shortcut(&self, callback: Box<dyn FnMut(KeyDownEvent) -> bool>) {
+        self.0.as_ref().lock().composing_shortcut_callback = Some(callback);
+    }
+
     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>) {
         self.0.as_ref().lock().activate_callback = Some(callback);
     }
@@ -3094,6 +3100,15 @@ extern "C" fn handle_key_event(
                 with_input_handler(this, |input_handler| input_handler.marked_text_range())
                     .flatten()
                     .is_some();
+
+            if is_composing && crate::fast::ime_key::printable_option_shortcut(&key_down_event.keystroke)
+                && main_thread_marker().is_some_and(is_ime_input_source_active)
+            {
+                let mut callback = window_state.as_ref().lock().composing_shortcut_callback.take();
+                let consumed = callback.as_mut().is_some_and(|run| run(key_down_event.clone()));
+                window_state.as_ref().lock().composing_shortcut_callback = callback;
+                if consumed { return Bool::YES }
+            }
 
             // If we're composing, send the key to the input handler first;
             // otherwise we only send to the input handler if we don't have a matching binding.

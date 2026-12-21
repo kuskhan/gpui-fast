@@ -1273,6 +1273,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>);
     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>);
+    /// Handle an eligible shortcut before passing it to an active composition.
+    /// The callback consumes only an exact binding available at the current focus.
+    fn on_composing_shortcut(&self, _callback: Box<dyn FnMut(crate::KeyDownEvent) -> bool>) {}
     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>);
     /// Registers the callback invoked when [`Self::visibility`] changes. Only
     /// transitions are reported; the callback runs on the main thread outside
