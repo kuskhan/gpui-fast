@@ -1299,9 +1299,8 @@ impl WindowImageAtlasCache {
             image_id: data.id,
             frame_index,
         };
-        self.live_images
-            .entry(data.id)
-            .or_insert_with(|| Arc::downgrade(data));
+        let live = self.live_images.entry(data.id).or_insert_with(|| Arc::downgrade(data));
+        if live.as_ptr() != Arc::as_ptr(data) { *live = Arc::downgrade(data); }
         let frame_count = data.frame_count();
         let evict_when_inactive =
             frame_count > 1 && bytes.saturating_mul(frame_count) > self.max_inactive_bytes;
@@ -1567,6 +1566,7 @@ pub struct Window {
     is_minimizable: bool,
     pub(crate) sprite_atlas: Arc<dyn PlatformAtlas>,
     image_atlas_cache: WindowImageAtlasCache,
+    missing_images: Vec<ImageId>,
     last_atlas_scale_factor: f32,
     pub(crate) text_system: Rc<WindowTextSystem>,
     glyph_cache: WindowGlyphCache,
@@ -2797,6 +2797,7 @@ impl Window {
             is_minimizable,
             sprite_atlas,
             image_atlas_cache: WindowImageAtlasCache::new(MAX_INACTIVE_IMAGE_ATLAS_BYTES),
+            missing_images: Vec::new(),
             last_atlas_scale_factor: scale_factor,
             text_system,
             glyph_cache: WindowGlyphCache::new(),
@@ -6155,18 +6156,19 @@ impl Window {
             .saturating_mul(frame_size.height.0.max(0) as usize)
             .saturating_mul(4);
 
-        let tile = self
-            .sprite_atlas
-            .get_or_insert_with(AtlasKey::from(params), &mut || {
-                Ok(Some((
-                    frame_size,
-                    Cow::Borrowed(
-                        data.as_bytes(frame_index)
-                            .expect("It's the caller's job to pass a valid frame index"),
-                    ),
-                )))
-            })?
-            .expect("Callback above only returns Some");
+        let Some(tile) = self.sprite_atlas.get_or_insert_with(AtlasKey::from(params), &mut || {
+            if data.is_hollow() { return Ok(None) }
+            let bytes = data.as_bytes(frame_index).expect("the caller must pass a valid image frame index");
+            Ok(Some((frame_size, Cow::Borrowed(bytes))))
+        })? else {
+            if self.missing_images.is_empty() {
+                // Refresh the window so a view or scroll tile cannot keep
+                // reusing the frame that was painted without this image.
+                self.on_next_frame(|window, _| window.refresh());
+            }
+            if !self.missing_images.contains(&data.id) { self.missing_images.push(data.id); }
+            return Ok(());
+        };
 
         let frame_bytes = if frame_size.width.0 > 512 || frame_size.height.0 > 512 {
             self.sprite_atlas
@@ -6262,6 +6264,12 @@ impl Window {
             content_mask,
             image_buffer,
         });
+    }
+
+    /// Hollow images this window could not draw since the last call. Their
+    /// owners can decode the missing pixel buffers and notify the views again.
+    pub fn take_missing_images(&mut self) -> Vec<ImageId> {
+        std::mem::take(&mut self.missing_images)
     }
 
     /// Removes an image from the sprite atlas.
@@ -12542,6 +12550,34 @@ mod tests {
         assert!(!cx.update(|window, _| window.has_image_frame_atlas_entry(image_a.id, 0)));
         assert!(cx.update(|window, _| window.has_image_frame_atlas_entry(image_b.id, 0)));
         assert!(cx.update(|window, _| window.has_image_frame_atlas_entry(image_c.id, 0)));
+    }
+
+    #[gpui::test]
+    fn hollow_image_reuses_a_tile_and_reports_a_cache_miss(cx: &mut TestAppContext) {
+        let image = make_test_render_image(1, 8, 8);
+        let id = image.id;
+        let hollow = Arc::new(image.hollow().unwrap().with_scale_factor(2.));
+        assert_eq!(hollow.id, id);
+        assert_eq!(hollow.render_size(0), size(px(4.), px(4.)));
+        assert_eq!(hollow.frame_count(), 1);
+        assert_eq!(hollow.as_bytes(0), None);
+        assert!(make_test_render_image(2, 8, 8).hollow().is_none());
+        let (view, cx) = cx.add_window_view(|_, _| AtlasTestView {
+            image: Some(image), frame_index: Rc::new(Cell::new(0)), cached_child: None,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update(cx, |view, cx| { view.image = Some(hollow); cx.notify(); });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.has_image_frame_atlas_entry(id, 0));
+            assert!(window.take_missing_images().is_empty());
+            window.sprite_atlas.remove(&AtlasKey::from(crate::RenderImageParams { image_id: id, frame_index: 0 }));
+            window.refresh();
+            window.draw(cx).clear(cx);
+            assert_eq!(window.take_missing_images(), [id]);
+            window.simulate_next_frame(cx);
+            assert!(window.invalidator.is_dirty());
+        });
     }
 
     #[gpui::test]
