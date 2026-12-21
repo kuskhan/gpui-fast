@@ -13,7 +13,7 @@ use windows::{
     Win32::{
         Foundation::*,
         Globalization::GetUserDefaultLocaleName,
-        Graphics::{DirectWrite::*, Gdi::LOGFONTW},
+        Graphics::{Direct2D::Common::*, DirectWrite::*, Gdi::LOGFONTW},
         System::SystemServices::LOCALE_NAME_MAX_LENGTH,
         UI::WindowsAndMessaging::*,
     },
@@ -177,6 +177,22 @@ impl DirectWriteTextSystem {
 }
 
 impl PlatformTextSystem for DirectWriteTextSystem {
+    fn glyph_outline(&self, font_id: FontId, glyph_id: GlyphId) -> Option<Vec<GlyphOutlineCmd>> {
+        let glyph = u16::try_from(glyph_id.0).ok()?;
+        let face = self.state.read().fonts.get(font_id.0)?.font_face.clone();
+        let commands = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let sink: ID2D1SimplifiedGeometrySink = DirectWriteOutlineSink(commands.clone()).into();
+        unsafe {
+            let mut metrics = DWRITE_FONT_METRICS1::default();
+            face.GetMetrics(&mut metrics);
+            // At the design em size DirectWrite emits font units.
+            face.GetGlyphRunOutline(f32::from(metrics.Base.designUnitsPerEm), &glyph, None, None, 1, false, false, &sink).ok()?;
+        }
+        drop(sink);
+        let commands = std::sync::Arc::try_unwrap(commands).ok()?.into_inner();
+        (!commands.is_empty()).then_some(commands)
+    }
+
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.state.write().add_fonts(&self.components, fonts)
     }
@@ -1373,6 +1389,39 @@ impl TextRendererWrapper {
     fn new(locale_str: HSTRING) -> Self {
         let inner = TextRenderer::new(locale_str);
         TextRendererWrapper(inner.into())
+    }
+}
+
+/// Converts DirectWrite's y-down geometry to y-up font coordinates.
+#[implement(ID2D1SimplifiedGeometrySink)]
+struct DirectWriteOutlineSink(std::sync::Arc<parking_lot::Mutex<Vec<GlyphOutlineCmd>>>);
+
+#[allow(non_snake_case)]
+impl ID2D1SimplifiedGeometrySink_Impl for DirectWriteOutlineSink_Impl {
+    fn SetFillMode(&self, _: D2D1_FILL_MODE) {}
+    fn SetSegmentFlags(&self, _: D2D1_PATH_SEGMENT) {}
+    fn BeginFigure(&self, point: &Vector2, _: D2D1_FIGURE_BEGIN) {
+        self.0.lock().push(GlyphOutlineCmd::MoveTo([point.X, -point.Y]));
+    }
+    fn AddLines(&self, points: *const Vector2, count: u32) {
+        if count == 0 || points.is_null() { return; }
+        // DirectWrite owns the count elements for the duration of this call.
+        let points = unsafe { std::slice::from_raw_parts(points, count as usize) };
+        self.0.lock().extend(points.iter().map(|point| GlyphOutlineCmd::LineTo([point.X, -point.Y])));
+    }
+    fn AddBeziers(&self, beziers: *const D2D1_BEZIER_SEGMENT, count: u32) {
+        if count == 0 || beziers.is_null() { return; }
+        // DirectWrite owns the count elements for the duration of this call.
+        let beziers = unsafe { std::slice::from_raw_parts(beziers, count as usize) };
+        self.0.lock().extend(beziers.iter().map(|b| {
+            GlyphOutlineCmd::CubicTo([b.point1.X, -b.point1.Y], [b.point2.X, -b.point2.Y], [b.point3.X, -b.point3.Y])
+        }));
+    }
+    fn EndFigure(&self, end: D2D1_FIGURE_END) {
+        if end == D2D1_FIGURE_END_CLOSED { self.0.lock().push(GlyphOutlineCmd::Close); }
+    }
+    fn Close(&self) -> windows::core::Result<()> {
+        Ok(())
     }
 }
 
