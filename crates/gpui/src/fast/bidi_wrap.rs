@@ -46,7 +46,7 @@ pub(crate) fn wrap_in_reading_order(
 /// Whether `text` holds characters written right to left: Hebrew, Arabic,
 /// Syriac, Thaana, N'Ko and the other scripts of their blocks, their
 /// presentation forms, or an explicit right-to-left mark or embedding.
-fn has_rtl(text: &str) -> bool {
+pub(crate) fn has_rtl(text: &str) -> bool {
     !text.is_ascii()
         && text.chars().any(|c| {
             matches!(
@@ -325,6 +325,25 @@ mod tests {
         let (layout, boundaries) =
             wrap_in_reading_order(Arc::new(layout), upstream, text, Some(px(45.)), Some(2));
         assert_eq!(rows(text, &layout, &boundaries), [" גבא", ".def ghi"]);
+    }
+
+    #[test]
+    fn korean_and_japanese_keep_reading_order_in_arabic_and_hebrew_paragraphs() {
+        for (opening, tail) in [("אבג", "גבא"), ("سلام", "مالس")] {
+            let text = format!("{opening} 한국어 日本語 English");
+            let display: Vec<_> = text.char_indices().skip(opening.chars().count() + 1)
+                .map(|(index, _)| index)
+                .chain(text[..opening.len() + 1].char_indices().rev().map(|(index, _)| index))
+                .collect();
+            let layout = Arc::new(shaped(&text, &display, 10.));
+            let width = px(44.);
+            let upstream = layout.compute_wrap_boundaries(&text, width, None, &mut crate::text_system::WrapScratch::default());
+            let (layout, boundaries) = wrap_in_reading_order(layout, upstream, &text, Some(width), None);
+            let wrapped = rows(&text, &layout, &boundaries);
+            assert!(wrapped.len() >= 4, "{wrapped:?}");
+            assert_eq!(wrapped[0].trim(), tail);
+            assert_eq!(wrapped[1..].join("").replace(' ', ""), "한국어日本語English");
+        }
     }
 
     #[test]
