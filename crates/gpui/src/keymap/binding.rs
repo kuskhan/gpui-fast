@@ -67,6 +67,25 @@ impl KeyBinding {
         )
     }
 
+    /// Parses a binding for `os` without applying the platform keyboard mapper.
+    pub fn load_unmapped(
+        keystrokes: &str,
+        action: Box<dyn Action>,
+        context_predicate: Option<Rc<KeyBindingContextPredicate>>,
+        action_input: Option<SharedString>,
+        os: crate::OperatingSystem,
+    ) -> std::result::Result<Self, InvalidKeystrokeError> {
+        Self::load_internal(
+            keystrokes,
+            action,
+            context_predicate,
+            false,
+            action_input,
+            &DummyKeyboardMapper,
+            |source| Keystroke::parse_with_os(source, os),
+        )
+    }
+
     fn load_internal<'a>(
         keystrokes: &'a str,
         action: Box<dyn Action>,
