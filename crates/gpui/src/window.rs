@@ -4121,10 +4121,8 @@ impl Window {
     #[inline]
     pub(crate) fn snap_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<ScaledPixels> {
         let scale_factor = self.scale_factor();
-        let left = round_to_device_pixel(bounds.left().0, scale_factor);
-        let top = round_to_device_pixel(bounds.top().0, scale_factor);
-        let right = round_to_device_pixel(bounds.right().0, scale_factor).max(left);
-        let bottom = round_to_device_pixel(bounds.bottom().0, scale_factor).max(top);
+        let (left, right) = crate::util::snap_device_span(bounds.left().0 * scale_factor, bounds.right().0 * scale_factor);
+        let (top, bottom) = crate::util::snap_device_span(bounds.top().0 * scale_factor, bounds.bottom().0 * scale_factor);
         Bounds::from_corners(
             point(ScaledPixels(left), ScaledPixels(top)),
             point(ScaledPixels(right), ScaledPixels(bottom)),
