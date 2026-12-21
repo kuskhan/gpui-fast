@@ -80,6 +80,7 @@ impl Pasteboard {
                     }
                 }
                 if !paths.is_empty() {
+                    let single_file = paths.len() == 1;
                     let mut entries = vec![ClipboardEntry::ExternalPaths(ExternalPaths(paths))];
 
                     // Also include the string representation so text editors can
@@ -88,6 +89,10 @@ impl Pasteboard {
                         entries.push(string_item);
                     }
 
+                    // A source may include a bitmap alongside a file that the receiving app cannot open.
+                    if single_file {
+                        self.append_image(&mut entries);
+                    }
                     return Some(ClipboardItem { entries });
                 }
             }
@@ -100,13 +105,17 @@ impl Pasteboard {
             if let Some(string_entry) = self.read_string_from_pasteboard() {
                 entries.push(string_entry);
             }
-            for format in ImageFormat::iter() {
-                if let Some(item) = self.read_image(format) {
-                    entries.extend(item.entries);
-                    break;
-                }
-            }
+            self.append_image(&mut entries);
             (!entries.is_empty()).then_some(ClipboardItem { entries })
+        }
+    }
+
+    fn append_image(&self, entries: &mut Vec<ClipboardEntry>) {
+        for format in ImageFormat::iter() {
+            if let Some(item) = self.read_image(format) {
+                entries.extend(item.entries);
+                break;
+            }
         }
     }
 
@@ -400,6 +409,22 @@ mod tests {
         };
         autoreleasepool(|_| pasteboard.write(item.clone()));
         assert_eq!(autoreleasepool(|_| pasteboard.read()), Some(item));
+    }
+
+    #[test]
+    fn a_bitmap_follows_one_copied_file() {
+        let pasteboard = Pasteboard::unique();
+        let image = Image::from_bytes(ImageFormat::Png, vec![1, 2, 3]);
+        for paths in [&["/test.png"][..], &["/test.png", "/another.png"][..]] {
+            unsafe { simulate_external_file_copy(&pasteboard, paths) };
+            add_image(&pasteboard, &image);
+            let item = pasteboard.read().unwrap();
+            let Some(ClipboardEntry::ExternalPaths(files)) = item.entries.first() else {
+                panic!("the external files went missing");
+            };
+            assert_eq!(files.0.len(), paths.len());
+            assert_eq!(item.entries.contains(&ClipboardEntry::Image(image.clone())), paths.len() == 1);
+        }
     }
 
     #[test]
