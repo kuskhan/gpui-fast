@@ -5535,7 +5535,7 @@ impl Window {
                 corner_radii: Corners::default(),
                 color: shadow.color.opacity(opacity),
                 shape_bounds,
-                shape_corner_radii: corner_radii.scale(scale_factor),
+                shape_corner_radii: shadow_spread_corners(corner_radii, shadow.spread_radius).scale(scale_factor),
                 inset: false.into(),
                 pad: 0,
             });
@@ -12913,5 +12913,34 @@ mod inspector_tests {
             }
         })
         .expect("closed inspector has no bookkeeping and no style overrides");
+    }
+}
+
+
+/// Adjust an outer shadow's radius for spread, as in CSS Backgrounds §7.1.1.
+fn shadow_spread_corners(radii: Corners<Pixels>, spread: Pixels) -> Corners<Pixels> {
+    let grow = |radius: Pixels| {
+        let (radius, spread) = (f32::from(radius), f32::from(spread));
+        if spread <= 0. { return px((radius + spread).max(0.)) }
+        if radius >= spread { return px(radius + spread) }
+        px(radius + spread * (1. + (radius / spread - 1.).powi(3)))
+    };
+    Corners {
+        top_left: grow(radii.top_left), top_right: grow(radii.top_right),
+        bottom_right: grow(radii.bottom_right), bottom_left: grow(radii.bottom_left),
+    }
+}
+
+#[cfg(test)]
+mod shadow_spread_corner_tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn positive_spread_keeps_sharp_corners_and_grows_rounded_ones() {
+        let radii = Corners { top_left: px(0.), top_right: px(2.), bottom_right: px(4.), bottom_left: px(8.) };
+        let grown = shadow_spread_corners(radii, px(4.));
+        assert_eq!((grown.top_left, grown.top_right, grown.bottom_right, grown.bottom_left), (px(0.), px(5.5), px(8.), px(12.)));
+        let shrunk = shadow_spread_corners(radii, px(-3.));
+        assert_eq!((shrunk.top_left, shrunk.top_right, shrunk.bottom_right, shrunk.bottom_left), (px(0.), px(0.), px(1.), px(5.)));
     }
 }
