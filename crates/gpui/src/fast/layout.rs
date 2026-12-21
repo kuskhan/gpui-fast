@@ -1507,6 +1507,13 @@ fn layout_fingerprint(style: &Style, rem_size: Pixels, scale_factor: f32) -> u64
     style.flex_shrink.to_bits().hash(hasher);
     template(hasher, &style.grid_rows);
     template(hasher, &style.grid_cols);
+    match &style.grid_col_widths {
+        Some(widths) => {
+            (true, widths.len()).hash(hasher);
+            for width in widths.iter() { width.to_bits().hash(hasher); }
+        }
+        None => false.hash(hasher),
+    }
     match &style.grid_location {
         Some(location) => {
             1u8.hash(hasher);
@@ -1525,6 +1532,24 @@ mod tests {
     use super::layout_fingerprint;
     use crate::px;
     use crate::{GridTemplate, Style, taffy::ToTaffy as _};
+
+    #[test]
+    fn fixed_grid_tracks_override_equal_columns_at_device_scale() {
+        use taffy::{GridTemplateComponent::Single, style_helpers::length};
+
+        let mut style = crate::Style {
+            grid_cols: Some(crate::GridTemplate { repeat: 2, min_size: crate::GridTemplateMinSize::Zero }),
+            grid_col_widths: Some([80., 120.].into()),
+            ..Default::default()
+        };
+        let rem = crate::px(16.);
+        let scale = 2.;
+        let before = layout_fingerprint(&style, rem, scale);
+        assert_eq!(style.to_taffy(rem, scale).grid_template_columns, [Single(length(160.)), Single(length(240.))]);
+        style.grid_col_widths = Some([95., 105.].into());
+        assert_eq!(style.to_taffy(rem, scale).grid_template_columns, [Single(length(190.)), Single(length(210.))]);
+        assert_ne!(layout_fingerprint(&style, rem, scale), before);
+    }
 
     /// Every field the conversion to a Taffy style reads has to reach the
     /// fingerprint too: a change the fingerprint cannot see is one a retained
@@ -1606,6 +1631,10 @@ mod tests {
                         min_size: GridTemplateMinSize::MinContent,
                     })
                 }),
+            ),
+            (
+                "grid_col_widths",
+                Box::new(|s| s.grid_col_widths = Some([80., 120.].into())),
             ),
             (
                 "grid_location",
