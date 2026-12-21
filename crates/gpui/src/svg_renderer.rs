@@ -195,7 +195,8 @@ impl SvgRenderer {
                         }
                     }
 
-                    default_fallback_selection(ch, fonts, db)
+                    let excluded = svg_fallback_exclusions(fonts, db);
+                    default_fallback_selection(ch, &excluded, db)
                 };
                 let Some(fontdb) = fallback_fontdb.get() else {
                     return select(fonts);
@@ -936,5 +937,36 @@ mod tests {
             (Some(first), Some(last)) => (last - first + 1) as f32,
             _ => 0.,
         })
+    }
+}
+
+
+/// A platform's last-resort face claims every character, which would suppress
+/// later script and emoji fallback in the same SVG text run.
+fn svg_fallback_exclusions(fonts: &[usvg::fontdb::ID], db: &usvg::fontdb::Database) -> Vec<usvg::fontdb::ID> {
+    let mut excluded = fonts.to_vec();
+    excluded.extend(db.faces().filter(|face| face.families.iter().any(|(name, _)| name == ".LastResort")).map(|face| face.id));
+    excluded
+}
+
+#[cfg(test)]
+mod fallback_exclusions_tests {
+    use super::*;
+    use usvg::fontdb::{Database, FaceInfo, Source, Style, Stretch, Weight, ID};
+    use std::path::PathBuf;
+
+    #[test]
+    fn only_the_last_resort_face_joins_the_already_tried_faces() {
+        let mut db = Database::new();
+        let mut add = |name: &str| db.push_face_info(FaceInfo {
+            id: ID::dummy(), source: Source::File(PathBuf::from(name)), index: 0,
+            families: vec![(name.into(), usvg::fontdb::Language::English_UnitedStates)],
+            post_script_name: name.into(), style: Style::Normal, weight: Weight::NORMAL,
+            stretch: Stretch::Normal, monospaced: false,
+        });
+        let first = add("Primary");
+        let tofu = add(".LastResort");
+        let _eligible = add("Fallback");
+        assert_eq!(svg_fallback_exclusions(&[first], &db), vec![first, tofu]);
     }
 }
