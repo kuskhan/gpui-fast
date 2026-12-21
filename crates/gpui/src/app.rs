@@ -80,6 +80,13 @@ mod test_context;
 #[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
 mod visual_test_context;
 
+struct ClipboardOverride {
+    read: Box<dyn Fn() -> Option<ClipboardItem>>,
+    write: Box<dyn Fn(ClipboardItem)>,
+}
+
+impl Global for ClipboardOverride {}
+
 /// The duration for which native applications wait for futures returned from
 /// [Context::on_app_quit] before fully quitting.
 pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(200);
@@ -2085,22 +2092,38 @@ impl App {
         self.platform.text_scale_factor()
     }
 
-    /// Reads data from the platform clipboard.
-    pub fn read_from_clipboard(&self) -> Option<ClipboardItem> {
-        self.platform.read_from_clipboard()
+    /// Substitutes an in-process clipboard for this app. Both reads and writes
+    /// stay within it, even when a read finds no item.
+    pub fn override_clipboard(
+        &mut self,
+        read: impl Fn() -> Option<ClipboardItem> + 'static,
+        write: impl Fn(ClipboardItem) + 'static,
+    ) {
+        self.set_global(ClipboardOverride { read: Box::new(read), write: Box::new(write) });
     }
 
-    /// Reads data from the platform clipboard, resolving once the contents
-    /// are available.
+    /// Reads data from the application's clipboard.
+    pub fn read_from_clipboard(&self) -> Option<ClipboardItem> {
+        match self.try_global::<ClipboardOverride>() {
+            Some(clipboard) => (clipboard.read)(),
+            None => self.platform.read_from_clipboard(),
+        }
+    }
+
+    /// Reads data from the application's clipboard, resolving once the
+    /// contents are available.
     ///
     /// Prefer this over [`App::read_from_clipboard`] in code that can await:
     /// on platforms where clipboard access is asynchronous and
     /// permission-gated (e.g. web), the synchronous read always returns
-    /// `None` while this method performs a real read.
+    /// `None` while this method asks the platform for the contents.
     pub fn read_from_clipboard_async(
         &self,
     ) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
-        self.platform.read_from_clipboard_async()
+        match self.try_global::<ClipboardOverride>() {
+            Some(clipboard) => Task::ready(Ok((clipboard.read)())),
+            None => self.platform.read_from_clipboard_async(),
+        }
     }
 
     /// Sets the text rendering mode for the application.
@@ -2119,9 +2142,12 @@ impl App {
         self.power_mode
     }
 
-    /// Writes data to the platform clipboard.
+    /// Writes data to the application's clipboard.
     pub fn write_to_clipboard(&self, item: ClipboardItem) {
-        self.platform.write_to_clipboard(item)
+        match self.try_global::<ClipboardOverride>() {
+            Some(clipboard) => (clipboard.write)(item),
+            None => self.platform.write_to_clipboard(item),
+        }
     }
 
     /// Reads data from the primary selection buffer.

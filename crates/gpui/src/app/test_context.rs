@@ -924,6 +924,11 @@ impl VisualTestContext {
             .clone()
     }
 
+    /// The number of requests to show the platform's software keyboard.
+    pub fn virtual_keyboard_requests(&self) -> usize {
+        self.test_window(self.window).virtual_keyboard_requests()
+    }
+
     /// Simulate a sequence of keystrokes `cx.simulate_keystrokes("cmd-p escape")`
     /// Automatically runs until parked.
     pub fn simulate_keystrokes(&mut self, keystrokes: &str) {
