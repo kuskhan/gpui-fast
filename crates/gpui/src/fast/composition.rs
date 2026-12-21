@@ -1491,6 +1491,10 @@ fn ordered_plain_scene(
     if let Some(popups) = popups {
         crate::fast::beyond_window::present::leave_out(&mut layers, popups);
     }
+    Ok(Some(replay_composed_layers(scene, layers)?))
+}
+
+fn replay_composed_layers(scene: &Scene, layers: Vec<ComposedSceneLayer>) -> Result<Scene> {
     let mut ordered = Scene::default();
     for layer in layers {
         for range in layer.ranges {
@@ -1498,7 +1502,21 @@ fn ordered_plain_scene(
         }
     }
     ordered.finish();
-    Ok(Some(ordered))
+    Ok(ordered)
+}
+
+/// Replays separated GPUI surfaces in their composition order for a capture.
+/// Balanced replay retains all scroll tiles used by those surfaces.
+pub(crate) fn offscreen_scene(window: &Window) -> Result<Option<Scene>> {
+    let state = window.fast_composition.0.borrow();
+    if !state.enabled { return Ok(None) }
+    let frame = &window.rendered_frame;
+    let starts = &frame.fast_composition_starts.0;
+    if state.splits() {
+        let layers = composed_scene_layers(&state.tree, starts, frame.scene.len())?;
+        return Ok(Some(replay_composed_layers(&frame.scene, layers)?));
+    }
+    ordered_plain_scene(&state, starts, &frame.scene, None)
 }
 
 /// Presents the frame last drawn: on its one surface, or split along the
@@ -2155,6 +2173,48 @@ pub(crate) mod tests {
 
         assert!(replayed.replay_balanced(start..end, &source).is_err());
         assert!(replayed.replay_balanced(0..1, &source).is_err());
+    }
+
+    #[crate::test]
+    fn offscreen_capture_keeps_scroll_tiles_below_the_composed_overlay(cx: &mut TestAppContext) {
+        use crate::{AtlasTile, LayerFrame, LayerKey, PolychromeSprite, TileCoord, layer_tile_id, layer_tile_texture_id};
+
+        let window = cx.add_window(|_, _| crate::EmptyView);
+        cx.update_window(window.into(), |_, window, _| {
+            let (base, overlay) = {
+                let mut state = window.fast_composition.0.borrow_mut();
+                state.enabled = true;
+                state.tree.insert(CompositionSurfaceKind::Gpui, None).unwrap();
+                (state.base_surface, state.overlay_surface)
+            };
+            let mut source = Scene::default();
+            let bounds = square(96.);
+            // The overlay is painted first in the source, then a tile on the base.
+            source.insert_primitive(Quad { bounds, content_mask: ContentMask { bounds }, ..Default::default() });
+            let key = LayerKey(17);
+            let coord = TileCoord { x: 0, y: 0 };
+            source.layers.frames.push(LayerFrame {
+                key, generation: 1, background: crate::rgba(0xff0000ff), tile_size: 96,
+                content: Scene::default().into(), dirty_tiles: vec![coord],
+            });
+            source.insert_primitive(PolychromeSprite {
+                order: 0, pad: 0, grayscale: false.into(), opacity: 1.,
+                bounds, content_mask: ContentMask { bounds }, corner_radii: Default::default(),
+                tile: AtlasTile {
+                    texture_id: layer_tile_texture_id(key), tile_id: layer_tile_id(coord),
+                    bounds: Bounds::new(crate::point(DevicePixels(0), DevicePixels(0)), size(DevicePixels(96), DevicePixels(96))),
+                    padding: 0,
+                },
+            });
+            source.finish();
+            window.rendered_frame.scene = source;
+            window.rendered_frame.fast_composition_starts.0 = vec![(overlay, 0), (base, 1)];
+
+            let capture = super::offscreen_scene(window).unwrap().unwrap();
+            assert_eq!(capture.layers.frames.len(), 1);
+            assert_eq!(capture.layers.frames[0].key, key);
+            assert!(capture.quads[0].order > capture.polychrome_sprites[0].order, "overlay paints above the tile");
+        }).unwrap();
     }
 
     struct Badge {
