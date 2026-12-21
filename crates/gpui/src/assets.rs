@@ -96,6 +96,9 @@ impl RenderImage {
         self
     }
 
+    /// Returns the frames and their original buffers after the image is released.
+    pub fn into_frames(self) -> SmallVec<[Frame; 1]> { self.data }
+
     /// Convert this image into a byte slice.
     pub fn as_bytes(&self, frame_index: usize) -> Option<&[u8]> {
         self.data
@@ -148,6 +151,18 @@ impl fmt::Debug for RenderImage {
 mod tests {
     use super::*;
     use smallvec::SmallVec;
+
+    #[test]
+    fn into_frames_returns_the_original_board_buffers() {
+        for (width, height) in [(1280, 800), (2560, 1600)] {
+            let pixels = image::RgbaImage::new(width, height);
+            let address = pixels.as_raw().as_ptr();
+            let image = RenderImage::new(vec![image::Frame::new(pixels)]);
+            let pixels = image.into_frames().pop().unwrap().into_buffer();
+            assert_eq!(pixels.dimensions(), (width, height));
+            assert_eq!(pixels.as_raw().as_ptr(), address);
+        }
+    }
 
     #[test]
     fn empty_render_image_does_not_panic() {
