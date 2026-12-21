@@ -1202,6 +1202,18 @@ pub enum TextInputStateChange {
     ContentChanged,
 }
 
+/// Result of offering a printable shortcut to the keymap during composition.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ComposingShortcutOutcome {
+    /// No action ran and the active input method still owns the keystroke.
+    #[default]
+    Unmatched,
+    /// The old mark committed and the keystroke is complete.
+    Consumed,
+    /// The mark committed and the action propagated to native text input.
+    ForwardToInputMethod,
+}
+
 #[expect(missing_docs)]
 pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn bounds(&self) -> Bounds<Pixels>;
@@ -1273,9 +1285,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>);
     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>);
-    /// Handle an eligible shortcut before passing it to an active composition.
-    /// The callback consumes only an exact binding available at the current focus.
-    fn on_composing_shortcut(&self, _callback: Box<dyn FnMut(crate::KeyDownEvent) -> bool>) {}
+    /// Offer a keystroke to an exact binding at the current focus before passing
+    /// it to an active composition. Forwarding skips a second keymap dispatch.
+    fn on_composing_shortcut(
+        &self,
+        _callback: Box<dyn FnMut(crate::KeyDownEvent) -> ComposingShortcutOutcome>,
+    ) {}
     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>);
     /// Registers the callback invoked when [`Self::visibility`] changes. Only
     /// transitions are reported; the callback runs on the main thread outside

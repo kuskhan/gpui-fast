@@ -17,6 +17,7 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind, WindowParams,
     WindowVisibility, point, px, size,
 };
+use gpui::ComposingShortcutOutcome;
 use image::RgbaImage;
 
 use core_foundation::base::{CFRelease, CFTypeRef};
@@ -679,7 +680,7 @@ pub(crate) struct MacWindowState {
     pub(crate) renderer: renderer::Renderer,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     pub(crate) event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
-    composing_shortcut_callback: Option<Box<dyn FnMut(KeyDownEvent) -> bool>>,
+    composing_shortcut_callback: Option<Box<dyn FnMut(KeyDownEvent) -> ComposingShortcutOutcome>>,
     activate_callback: Option<Box<dyn FnMut(bool)>>,
     visibility_callback: Option<Box<dyn FnMut(WindowVisibility)>>,
     // `None` until a callback is registered, so notifications during
@@ -2208,7 +2209,10 @@ impl PlatformWindow for MacWindow {
         self.0.as_ref().lock().event_callback = Some(callback);
     }
 
-    fn on_composing_shortcut(&self, callback: Box<dyn FnMut(KeyDownEvent) -> bool>) {
+    fn on_composing_shortcut(
+        &self,
+        callback: Box<dyn FnMut(KeyDownEvent) -> ComposingShortcutOutcome>,
+    ) {
         self.0.as_ref().lock().composing_shortcut_callback = Some(callback);
     }
 
@@ -3101,14 +3105,25 @@ extern "C" fn handle_key_event(
                     .flatten()
                     .is_some();
 
-            if is_composing && crate::fast::ime_key::printable_option_shortcut(&key_down_event.keystroke)
+            let composing_shortcut = if is_composing
+                && crate::fast::ime_key::printable_option_shortcut(&key_down_event.keystroke)
                 && main_thread_marker().is_some_and(is_ime_input_source_active)
             {
                 let mut callback = window_state.as_ref().lock().composing_shortcut_callback.take();
-                let consumed = callback.as_mut().is_some_and(|run| run(key_down_event.clone()));
+                let outcome = callback
+                    .as_mut()
+                    .map_or(ComposingShortcutOutcome::Unmatched, |run| run(key_down_event.clone()));
                 window_state.as_ref().lock().composing_shortcut_callback = callback;
-                if consumed { return Bool::YES }
+                outcome
+            } else {
+                ComposingShortcutOutcome::Unmatched
+            };
+            if composing_shortcut == ComposingShortcutOutcome::Consumed {
+                return Bool::YES;
             }
+            // The mark has already committed and the exact action already ran.
+            // Reuse native text input without delivering the keystroke twice.
+            let forward = composing_shortcut == ComposingShortcutOutcome::ForwardToInputMethod;
 
             // If we're composing, send the key to the input handler first;
             // otherwise we only send to the input handler if we don't have a matching binding.
@@ -3141,12 +3156,12 @@ extern "C" fn handle_key_event(
                 })
                 .unwrap_or(false);
 
-            if is_composing
+            if !forward && (is_composing
                 || is_ime_printable_key
                 || (key_down_event.keystroke.key_char.is_none()
                     && !key_down_event.keystroke.modifiers.control
                     && !key_down_event.keystroke.modifiers.function
-                    && !key_down_event.keystroke.modifiers.platform)
+                    && !key_down_event.keystroke.modifiers.platform))
             {
                 {
                     let mut lock = window_state.as_ref().lock();
@@ -3175,8 +3190,7 @@ extern "C" fn handle_key_event(
                 return handled;
             }
 
-            let handled = run_callback(PlatformInput::KeyDown(key_down_event.clone()));
-            if handled == Bool::YES {
+            if !forward && run_callback(PlatformInput::KeyDown(key_down_event.clone())) == Bool::YES {
                 return Bool::YES;
             }
 
@@ -3197,7 +3211,7 @@ extern "C" fn handle_key_event(
 
             // Don't send key equivalents to the input handler if there are key modifiers other
             // than Function key, or macOS shortcuts like cmd-` will stop working.
-            if key_equivalent && key_down_event.keystroke.modifiers != Modifiers::function() {
+            if !forward && key_equivalent && key_down_event.keystroke.modifiers != Modifiers::function() {
                 return Bool::NO;
             }
 
