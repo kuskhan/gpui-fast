@@ -1850,6 +1850,18 @@ impl PlatformWindow for MacWindow {
         current_capslock()
     }
 
+    fn supports_composition_finish(&self) -> bool { true }
+
+    fn discard_native_marked_text(&self) {
+        let view = self.0.lock().native_view.as_ptr();
+        unsafe {
+            let input_context: *mut AnyObject = msg_send![view, inputContext];
+            if !input_context.is_null() {
+                let _: () = msg_send![input_context, discardMarkedText];
+            }
+        }
+    }
+
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
         self.0.as_ref().lock().input_handler = Some(input_handler);
     }
