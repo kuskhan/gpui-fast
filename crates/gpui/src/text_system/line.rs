@@ -144,7 +144,7 @@ impl ShapedLine {
         paint_line(
             origin,
             &self.layout,
-            line_height,
+            LineRows::uniform(line_height),
             align,
             align_width,
             &self.decoration_runs,
@@ -170,7 +170,7 @@ impl ShapedLine {
         paint_line_background(
             origin,
             &self.layout,
-            line_height,
+            LineRows::uniform(line_height),
             align,
             align_width,
             &self.decoration_runs,
@@ -398,7 +398,7 @@ impl LineLayout {
         paint_line(
             origin,
             self,
-            line_height,
+            LineRows::uniform(line_height),
             align,
             align_width,
             decoration_runs,
@@ -429,7 +429,7 @@ impl LineLayout {
         paint_line_background(
             origin,
             self,
-            line_height,
+            LineRows::uniform(line_height),
             align,
             align_width,
             decoration_runs,
@@ -466,24 +466,32 @@ impl WrappedLine {
         window: &mut Window,
         _cx: &mut App,
     ) -> Result<()> {
-        let align_width = match bounds {
-            Some(bounds) => Some(bounds.size.width),
-            None => self.layout.wrap_width,
-        };
+        self.paint_rows(origin, line_height, &[], align, bounds, window, _cx)
+    }
 
+    /// Paint wrapped rows at the given tops, relative to `origin`. This keeps
+    /// text and decorations in position beside taller inline objects.
+    pub fn paint_rows(
+        &self,
+        origin: Point<Pixels>,
+        line_height: Pixels,
+        row_tops: &[Pixels],
+        align: TextAlign,
+        bounds: Option<Bounds<Pixels>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<()> {
         paint_line(
             origin,
             &self.layout.unwrapped_layout,
-            line_height,
+            LineRows { height: line_height, tops: row_tops },
             align,
-            align_width,
+            bounds.map(|bounds| bounds.size.width).or(self.layout.wrap_width),
             &self.decoration_runs,
             &self.wrap_boundaries,
             window,
             &mut |_, origin, width, style, window| window.paint_underline(origin, width, style),
-        )?;
-
-        Ok(())
+        )
     }
 
     /// Paint the background of line of text to the window.
@@ -496,33 +504,56 @@ impl WrappedLine {
         window: &mut Window,
         _cx: &mut App,
     ) -> Result<()> {
-        let align_width = match bounds {
-            Some(bounds) => Some(bounds.size.width),
-            None => self.layout.wrap_width,
-        };
+        self.paint_background_rows(origin, line_height, &[], align, bounds, window, _cx)
+    }
 
-        if !has_background(&self.decoration_runs) {
-            return Ok(());
-        }
+    /// Paint backgrounds at the same row tops as [`Self::paint_rows`].
+    pub fn paint_background_rows(
+        &self,
+        origin: Point<Pixels>,
+        line_height: Pixels,
+        row_tops: &[Pixels],
+        align: TextAlign,
+        bounds: Option<Bounds<Pixels>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<()> {
+        if !has_background(&self.decoration_runs) { return Ok(()) }
         paint_line_background(
             origin,
             &self.layout.unwrapped_layout,
-            line_height,
+            LineRows { height: line_height, tops: row_tops },
             align,
-            align_width,
+            bounds.map(|bounds| bounds.size.width).or(self.layout.wrap_width),
             &self.decoration_runs,
             &self.wrap_boundaries,
             window,
-        )?;
+        )
+    }
+}
 
-        Ok(())
+#[derive(Clone, Copy)]
+pub(crate) struct LineRows<'a> {
+    pub(crate) height: Pixels,
+    pub(crate) tops: &'a [Pixels],
+}
+
+impl LineRows<'_> {
+    fn uniform(height: Pixels) -> Self { Self { height, tops: &[] } }
+
+    pub(crate) fn top(self, row: usize) -> Pixels {
+        if let Some(top) = self.tops.get(row) { return *top }
+        if let Some(last) = self.tops.last() {
+            return *last + self.height * (row + 1 - self.tops.len()) as f32;
+        }
+        self.height * row as f32
     }
 }
 
 fn paint_line(
     origin: Point<Pixels>,
     layout: &LineLayout,
-    line_height: Pixels,
+    rows: LineRows<'_>,
     align: TextAlign,
     align_width: Option<Pixels>,
     decoration_runs: &[DecorationRun],
@@ -537,10 +568,11 @@ fn paint_line(
     ),
 ) -> Result<()> {
     window.invalidator.debug_assert_paint();
+    let line_height = rows.height;
     let line_bounds = crate::fast::text::line_paint_bounds(
         origin,
         layout,
-        line_height,
+        rows,
         align,
         align_width,
         wrap_boundaries,
@@ -565,8 +597,9 @@ fn paint_line(
                 layout,
                 wraps.peek(),
             ),
-            origin.y,
+            origin.y + rows.top(0),
         );
+        let mut row = 0;
         // Each glyph is placed from an anchor, not by adding up the steps from the start of
         // the line: in f32 the sum drifts by whole pixels over thousands of glyphs.
         let mut anchor_x = glyph_origin.x;
@@ -580,6 +613,9 @@ fn paint_line(
                 glyph_origin.x = anchor_x + (glyph.position.x - anchor_position);
                 if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
                     wraps.next();
+                    row += 1;
+                    let next_y = origin.y + rows.top(row);
+                    let step = next_y - glyph_origin.y;
                     // Where the next line starts under the current alignment; a
                     // decoration that continues onto it must resume there, not
                     // at the line box's left edge.
@@ -606,7 +642,7 @@ fn paint_line(
                         );
                         if glyph.index < run_end {
                             underline_origin.x = next_line_x;
-                            underline_origin.y += line_height;
+                            underline_origin.y += step;
                         } else {
                             current_underline = None;
                         }
@@ -624,14 +660,14 @@ fn paint_line(
                         );
                         if glyph.index < run_end {
                             strikethrough_origin.x = next_line_x;
-                            strikethrough_origin.y += line_height;
+                            strikethrough_origin.y += step;
                         } else {
                             current_strikethrough = None;
                         }
                     }
 
                     glyph_origin.x = next_line_x;
-                    glyph_origin.y += line_height;
+                    glyph_origin.y = next_y;
                     anchor_x = glyph_origin.x;
                     anchor_position = glyph.position.x;
                 }
@@ -877,7 +913,7 @@ fn has_background(decoration_runs: &[DecorationRun]) -> bool {
 fn paint_line_background(
     origin: Point<Pixels>,
     layout: &LineLayout,
-    line_height: Pixels,
+    rows: LineRows<'_>,
     align: TextAlign,
     align_width: Option<Pixels>,
     decoration_runs: &[DecorationRun],
@@ -887,10 +923,11 @@ fn paint_line_background(
     if crate::fast::glyphs::has_no_background(decoration_runs) {
         return Ok(());
     }
+    let line_height = rows.height;
     let line_bounds = crate::fast::text::line_paint_bounds(
         origin,
         layout,
-        line_height,
+        rows,
         align,
         align_width,
         wrap_boundaries,
@@ -909,8 +946,9 @@ fn paint_line_background(
                 layout,
                 wraps.peek(),
             ),
-            origin.y,
+            origin.y + rows.top(0),
         );
+        let mut row = 0;
         // Each glyph is placed from an anchor, not by adding up the steps from the start of
         // the line: in f32 the sum drifts by whole pixels over thousands of glyphs.
         let mut anchor_x = glyph_origin.x;
@@ -927,6 +965,9 @@ fn paint_line_background(
 
                 if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
                     wraps.next();
+                    row += 1;
+                    let next_y = origin.y + rows.top(row);
+                    let step = next_y - glyph_origin.y;
                     if let Some((background_origin, background_color)) = current_background.as_mut()
                     {
                         if glyph_origin.x == background_origin.x {
@@ -941,7 +982,7 @@ fn paint_line_background(
                         ));
                         if glyph.index < run_end {
                             background_origin.x = origin.x;
-                            background_origin.y += line_height;
+                            background_origin.y += step;
                         } else {
                             current_background = None;
                         }
@@ -955,7 +996,7 @@ fn paint_line_background(
                         layout,
                         wraps.peek(),
                     );
-                    glyph_origin.y += line_height;
+                    glyph_origin.y = next_y;
                     anchor_x = glyph_origin.x;
                     anchor_position = glyph.position.x;
                 }
@@ -1327,6 +1368,48 @@ mod tests {
     }
 
     #[gpui::test]
+    fn uneven_wrapped_rows_align_decorations_and_layer_bounds(cx: &mut TestAppContext) {
+        test_underline_handler_at_scales(cx, |window, cx| {
+            let line = underline_test_line("abcd", &[DecorationRun {
+                len: 4,
+                color: black(),
+                background_color: Some(hsla(0.6, 0.4, 0.7, 1.)),
+                underline: Some(UnderlineStyle { thickness: px(1.), color: Some(black()), wavy: false }),
+                strikethrough: None,
+            }], false, window);
+            let wrapped = WrappedLine {
+                layout: Arc::new(WrappedLineLayout {
+                    unwrapped_layout: line.layout,
+                    wrap_boundaries: SmallVec::from_buf([WrapBoundary { run_ix: 0, glyph_ix: 2 }]),
+                    wrap_width: Some(px(16.)),
+                }),
+                text: line.text,
+                decoration_runs: line.decoration_runs.into_vec(),
+            };
+            let origin = point(px(40.), px(16.));
+            let height = px(20.);
+            let tops = [px(8.), px(52.)];
+            let align = TextAlign::Left;
+            let scale = window.scale_factor();
+            window.next_frame.scene.clear();
+            wrapped.paint_background_rows(origin, height, &tops, align, None, window, cx).unwrap();
+            wrapped.paint_rows(origin, height, &tops, align, None, window, cx).unwrap();
+            let scene = &window.next_frame.scene;
+            assert_eq!(scene.quads.len(), 2);
+            for (quad, top) in scene.quads.iter().zip(tops) {
+                assert_eq!(quad.bounds.origin.y, (origin.y + top).scale(scale));
+            }
+            assert_eq!(scene.underlines.len(), 2);
+            assert_eq!(scene.underlines[1].bounds.origin.y - scene.underlines[0].bounds.origin.y,
+                (tops[1] - tops[0]).scale(scale));
+            let bounds = crate::fast::text::line_paint_bounds(origin, &wrapped.unwrapped_layout,
+                LineRows { height, tops: &tops }, align, None, &wrapped.wrap_boundaries);
+            assert_eq!(bounds.top(), origin.y + tops[0]);
+            assert_eq!(bounds.bottom(), origin.y + tops[1] + height);
+        });
+    }
+
+    #[gpui::test]
     fn test_underline_handler_matches_wrapped_paint(cx: &mut TestAppContext) {
         test_underline_handler_at_scales(cx, |window, cx| {
             let style = UnderlineStyle {
@@ -1378,7 +1461,7 @@ mod tests {
                 paint_line(
                     origin,
                     &wrapped.unwrapped_layout,
-                    line_height,
+                    LineRows::uniform(line_height),
                     TextAlign::Left,
                     Some(px(16.)),
                     &wrapped.decoration_runs,
@@ -1512,7 +1595,7 @@ mod tests {
                     paint_line(
                         origin,
                         &wrapped.unwrapped_layout,
-                        line_height,
+                        LineRows::uniform(line_height),
                         align,
                         Some(align_width),
                         &wrapped.decoration_runs,
@@ -1971,7 +2054,7 @@ mod tests {
                 paint_line(
                     origin,
                     &layout,
-                    px(20.),
+                    LineRows::uniform(px(20.)),
                     TextAlign::Left,
                     None,
                     std::slice::from_ref(decoration),

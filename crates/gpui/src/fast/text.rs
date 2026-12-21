@@ -1308,17 +1308,21 @@ mod tests {
 pub(crate) fn line_paint_bounds(
     origin: crate::Point<crate::Pixels>,
     layout: &crate::LineLayout,
-    line_height: crate::Pixels,
+    rows: crate::LineRows<'_>,
     align: crate::TextAlign,
     align_width: Option<crate::Pixels>,
     wrap_boundaries: &[crate::WrapBoundary],
 ) -> crate::Bounds<crate::Pixels> {
+    let height = rows.height;
+    let row_count = wrap_boundaries.len() + 1;
+    let (mut top, mut bottom) = (rows.top(0), rows.top(row_count - 1) + height);
+    for &y in rows.tops.iter().take(row_count) {
+        top = top.min(y);
+        bottom = bottom.max(y + height);
+    }
     let mut bounds = crate::Bounds::new(
-        origin,
-        crate::size(
-            layout.width,
-            line_height * (wrap_boundaries.len() as f32 + 1.),
-        ),
+        crate::point(origin.x, origin.y + top),
+        crate::size(layout.width, bottom - top),
     );
     if align == crate::TextAlign::Left || layout.len == 0 {
         return bounds;
@@ -1342,8 +1346,8 @@ pub(crate) fn line_paint_bounds(
             crate::TextAlign::Right => align_width - width,
         };
         bounds = bounds.union(&crate::Bounds::new(
-            crate::point(origin.x + offset, origin.y + line_height * row as f32),
-            crate::size(width, line_height),
+            crate::point(origin.x + offset, origin.y + rows.top(row)),
+            crate::size(width, height),
         ));
         row_start = row_end;
     }
