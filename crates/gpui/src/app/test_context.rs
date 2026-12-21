@@ -1580,6 +1580,7 @@ mod tests {
                 directories: true,
                 multiple: true,
                 prompt: None,
+                extensions: None,
             })
         });
         assert!(cx.did_prompt_for_paths());
@@ -1606,10 +1607,15 @@ mod tests {
                 directories: false,
                 multiple: false,
                 prompt: None,
+                extensions: Some(["md", "txt", "xml"].map(crate::SharedString::from).into()),
             })
         });
 
-        cx.simulate_path_prompt_response(|_options| None);
+        cx.simulate_path_prompt_response(|options| {
+            let extensions = options.extensions.as_deref().unwrap();
+            assert!(extensions.iter().map(|ext| ext.as_str()).eq(["md", "txt", "xml"]));
+            None
+        });
 
         let response = receiver.await.unwrap().unwrap();
         assert_eq!(response, None);
