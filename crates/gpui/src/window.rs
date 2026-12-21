@@ -10319,6 +10319,15 @@ mod tests {
     }
 
     #[gpui::test]
+    fn explicit_cursor_hide_reaches_platform_with_automatic_hiding_disabled(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_cursor_hide_mode(crate::CursorHideMode::Never);
+            cx.hide_cursor_until_mouse_moves();
+        });
+        assert_eq!(cx.test_platform().cursor_hide_requests.get(), 1);
+    }
+
+    #[gpui::test]
     fn offscreen_capture_delivers_pending_frame_callbacks_once(cx: &mut TestAppContext) {
         let window = cx.add_window(|_, _| EmptyView);
         let callbacks = Rc::new(Cell::new(0));
