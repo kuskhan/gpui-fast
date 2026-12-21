@@ -296,6 +296,7 @@ pub(crate) struct ListItemSummary {
     pub(crate) count: usize,
     pub(crate) fast_unrendered: crate::fast::list_measure::Unrendered,
     pub(crate) height: Pixels,
+    measured_height: Pixels,
     has_focus_handles: bool,
     pub(crate) has_unknown_height: bool,
 }
@@ -868,6 +869,43 @@ impl ListState {
     /// Return the bounds of the viewport in pixels.
     pub fn viewport_bounds(&self) -> Bounds<Pixels> {
         self.0.borrow().last_layout_bounds.unwrap_or_default()
+    }
+
+    /// Returns the scroll offset, content height and viewport height. Rows that
+    /// still need measuring count at the average height of the measured rows.
+    pub fn estimated_scroll_metrics(&self) -> (Pixels, Pixels, Pixels) {
+        let state = self.0.borrow();
+        crate::fast::layers::invalidate::note_offset_read(&state.version);
+        let padding = state.last_padding.unwrap_or_default();
+        let total = state.items.summary();
+        let average = total.average_height();
+        let top = state.logical_scroll_top();
+        let mut cursor = state.items.cursor::<ListItemSummary>(());
+        let before: ListItemSummary = cursor.summary(&Count(top.item_ix), Bias::Right);
+        let offset = before.estimated_height(average) + top.offset_in_item;
+        let content = total.estimated_height(average) + padding.top + padding.bottom;
+        (offset, content, state.last_layout_bounds.unwrap_or_default().size.height)
+    }
+
+    /// Scrolls to an offset in the estimated content. An offset at the end of
+    /// the scroll range anchors to the actual document end during layout.
+    pub fn scroll_to_estimated_offset(&self, offset: Pixels) {
+        let top = {
+            let state = self.0.borrow();
+            let total = state.items.summary();
+            let average = total.average_height();
+            let padding = state.last_padding.unwrap_or_default();
+            let viewport = state.last_layout_bounds.unwrap_or_default().size.height;
+            let max_offset = total.estimated_height(average) + padding.top + padding.bottom - viewport;
+            if offset > px(0.) && offset >= max_offset {
+                ListOffset { item_ix: total.count, offset_in_item: px(0.) }
+            } else {
+                let target = EstimatedHeight { offset: offset.max(px(0.)), average };
+                let (start, _, _) = state.items.find::<ListItemSummary, _>((), &target, Bias::Right);
+                ListOffset { item_ix: start.count, offset_in_item: target.offset - start.estimated_height(average) }
+            }
+        };
+        self.scroll_to(top);
     }
 
     /// Returns whether the item is entirely above the viewport, or `None` if
@@ -1880,6 +1918,7 @@ impl sum_tree::Item for ListItem {
                 } else {
                     px(0.)
                 },
+                measured_height: px(0.),
                 has_focus_handles: focus_handle.is_some(),
                 has_unknown_height: size_hint.is_none(),
             },
@@ -1889,6 +1928,7 @@ impl sum_tree::Item for ListItem {
                 count: 1,
                 fast_unrendered: crate::fast::list_measure::Unrendered(0),
                 height: size.height,
+                measured_height: size.height,
                 has_focus_handles: focus_handle.is_some(),
                 has_unknown_height: false,
             },
@@ -1908,6 +1948,7 @@ impl sum_tree::ContextLessSummary for ListItemSummary {
             &summary.fast_unrendered,
         );
         self.height += summary.height;
+        self.measured_height += summary.measured_height;
         self.has_focus_handles |= summary.has_focus_handles;
         self.has_unknown_height |= summary.has_unknown_height;
     }
@@ -1935,6 +1976,28 @@ impl sum_tree::SeekTarget<'_, ListItemSummary, ListItemSummary> for Height {
     }
 }
 
+impl ListItemSummary {
+    fn average_height(&self) -> Pixels {
+        let measured = self.count - self.fast_unrendered.0;
+        if measured == 0 { px(24.) } else { self.measured_height / measured as f32 }
+    }
+
+    fn estimated_height(&self, average: Pixels) -> Pixels {
+        self.measured_height + average * self.fast_unrendered.0 as f32
+    }
+}
+
+struct EstimatedHeight {
+    offset: Pixels,
+    average: Pixels,
+}
+
+impl sum_tree::SeekTarget<'_, ListItemSummary, ListItemSummary> for EstimatedHeight {
+    fn cmp(&self, other: &ListItemSummary, _: ()) -> std::cmp::Ordering {
+        Ord::cmp(&self.offset, &other.estimated_height(self.average))
+    }
+}
+
 #[cfg(test)]
 mod test {
 
@@ -1948,6 +2011,48 @@ mod test {
         Pixels, Render, Styled, TestAppContext, VisualTestContext, Window, canvas, div, list,
         point, px, size,
     };
+
+    #[gpui::test]
+    fn test_estimated_drag_reaches_end_of_uneven_rows(cx: &mut TestAppContext) {
+        struct Rows(ListState);
+        impl Render for Rows {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                list(self.0.clone(), |ix, _, _| {
+                    let height = if ix < 500 { px(20.) } else { px(140.) };
+                    div().w_full().h(height).into_any()
+                }).size_full()
+            }
+        }
+
+        let cx = cx.add_empty_window();
+        let state = ListState::new(1000, crate::ListAlignment::Top, px(0.))
+            .with_uniform_item_height(px(20.));
+        let mut draw = || {
+            cx.draw(point(px(0.), px(0.)), size(px(100.), px(200.)), |_, cx| {
+                cx.new(|_| Rows(state.clone())).into_any_element()
+            });
+        };
+
+        draw();
+        state.scrollbar_drag_started();
+        let frozen_end = state.max_offset_for_scrollbar().y;
+        state.set_offset_from_scrollbar(point(px(0.), -frozen_end));
+        draw();
+        state.set_offset_from_scrollbar(point(px(0.), -frozen_end));
+        draw();
+        assert!(state.bounds_for_item(999).is_none());
+
+        state.scrollbar_drag_ended();
+        let (_, content, viewport) = state.estimated_scroll_metrics();
+        state.scroll_to_estimated_offset(content - viewport);
+        draw();
+        assert_eq!(state.bounds_for_item(999).unwrap().bottom(), state.viewport_bounds().bottom());
+
+        let (_, content, viewport) = state.estimated_scroll_metrics();
+        let middle = (content - viewport) / 2.;
+        state.scroll_to_estimated_offset(middle);
+        assert_eq!(state.estimated_scroll_metrics().0, middle);
+    }
 
     #[gpui::test]
     fn test_autoscroll_above_item_top_renders_items_above(cx: &mut TestAppContext) {
