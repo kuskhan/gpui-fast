@@ -1527,6 +1527,10 @@ impl App {
         self.cursor_hide_mode = mode;
     }
 
+    /// Hide the cursor until the pointer next moves. This is independent of
+    /// [`Self::set_cursor_hide_mode`], which controls automatic hiding on key input.
+    pub fn hide_cursor_until_mouse_moves(&self) { self.platform.hide_cursor_until_mouse_moves(); }
+
     /// Returns whether the cursor is currently visible according to the
     /// platform. This will report `false` after a keyboard input has hidden
     /// the cursor and the user has not yet moved the mouse to restore it.
