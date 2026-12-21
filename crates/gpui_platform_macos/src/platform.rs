@@ -1552,6 +1552,8 @@ unsafe fn ns_url_to_path(url: *mut AnyObject) -> Result<PathBuf> {
 unsafe extern "C" {
     pub(super) fn TISCopyCurrentKeyboardLayoutInputSource() -> *mut AnyObject;
     pub(super) fn TISCopyCurrentKeyboardInputSource() -> *mut AnyObject;
+    pub(super) fn TISCopyCurrentASCIICapableKeyboardInputSource() -> *mut AnyObject;
+    pub(super) fn TISSelectInputSource(input_source: *mut AnyObject) -> i32;
     pub(super) fn TISGetInputSourceProperty(
         inputSource: *mut AnyObject,
         propertyKey: *const c_void,

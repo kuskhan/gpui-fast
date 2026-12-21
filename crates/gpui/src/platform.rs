@@ -1434,6 +1434,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>);
 
+    /// Enables composition, or requests direct input for modal editor commands.
+    /// Platforms without a mode switch leave the input method alone.
+    fn set_ime_active(&self, _active: bool) {}
+
     // Mobile platform methods.
 
     /// The regions of this window currently obscured or reserved by the

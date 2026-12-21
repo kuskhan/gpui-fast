@@ -1,5 +1,6 @@
 use crate::{
-    BoolExt, MacDisplay, NSRange, NSStringExt, TISCopyCurrentKeyboardInputSource,
+    BoolExt, MacDisplay, NSRange, NSStringExt, TISCopyCurrentASCIICapableKeyboardInputSource,
+    TISCopyCurrentKeyboardInputSource, TISSelectInputSource,
     TISGetInputSourceProperty, WindowFrameSource, events::platform_input_from_native,
     kTISPropertyInputSourceIsASCIICapable, kTISPropertyInputSourceType, kTISTypeKeyboardInputMode,
     main_thread_marker, ns_string, renderer,
@@ -1502,6 +1503,8 @@ impl MacWindow {
 
 impl Drop for MacWindow {
     fn drop(&mut self) {
+        let view = self.0.lock().native_view;
+        restore_keyboard_source(view);
         let mut this = self.0.lock();
         // `accesskit_macos::SubclassingAdapter::for_window` strong-retains the
         // window's content view, and that content view keeps the `GPUIView` it
@@ -2441,6 +2444,18 @@ impl PlatformWindow for MacWindow {
         })
     }
 
+    fn set_ime_active(&self, active: bool) {
+        let (view, key) = {
+            let state = self.0.lock();
+            (state.native_view, state.native_window().isKeyWindow())
+        };
+        if active {
+            restore_keyboard_source(view);
+        } else if key {
+            select_direct_input(view);
+        }
+    }
+
     fn update_ime_position(&self, _bounds: Bounds<Pixels>) {
         let executor = self.0.lock().foreground_executor.clone();
         executor
@@ -2992,6 +3007,71 @@ extern "C" fn handle_key_up(this: &AnyObject, _: Sel, native_event: *mut AnyObje
 //   - type `a i left down up enter enter` should create an unmarked text "愛"
 //   - In vim mode with `jj` bound to `vim::NormalBefore` in insert mode, typing 'j i' with
 //     Japanese IME should produce "じ" (ji), not "jい"
+
+// The current keyboard source is system-wide. Only the key window can take
+// the source. Restore it when this window leaves direct input or loses the key.
+#[derive(Clone, Copy)]
+struct ModalInput {
+    view: NonNull<AnyObject>,
+    source: Option<NonNull<AnyObject>>,
+}
+
+thread_local! {
+    static MODAL_INPUT: std::cell::Cell<Option<ModalInput>> = const { std::cell::Cell::new(None) };
+}
+
+fn restore_keyboard_source(view: NonNull<AnyObject>) {
+    let held = MODAL_INPUT.with(|slot| {
+        if slot.get().is_some_and(|hold| hold.view == view) { slot.take() } else { None }
+    });
+    if let Some(source) = held.and_then(|hold| hold.source) {
+        unsafe {
+            TISSelectInputSource(source.as_ptr());
+            CFRelease(source.as_ptr() as CFTypeRef);
+        }
+    }
+}
+
+fn select_direct_input(view: NonNull<AnyObject>) {
+    let already_held = MODAL_INPUT.with(|slot| {
+        if let Some(mut held) = slot.get() {
+            held.view = view;
+            slot.set(Some(held));
+            true
+        } else {
+            slot.set(Some(ModalInput { view, source: None }));
+            false
+        }
+    });
+    if already_held { return; }
+
+    unsafe {
+        let input_context: *mut AnyObject = msg_send![view.as_ptr(), inputContext];
+        if !input_context.is_null() {
+            let _: () = msg_send![input_context, discardMarkedText];
+        }
+        if !main_thread_marker().is_some_and(is_ime_input_source_active) { return; }
+        let Some(current) = NonNull::new(TISCopyCurrentKeyboardInputSource()) else { return; };
+        let selected = NonNull::new(TISCopyCurrentASCIICapableKeyboardInputSource()).is_some_and(|direct| {
+            let selected = TISSelectInputSource(direct.as_ptr()) == 0;
+            CFRelease(direct.as_ptr() as CFTypeRef);
+            selected
+        });
+        if selected {
+            MODAL_INPUT.with(|slot| {
+                if let Some(mut held) = slot.get() {
+                    held.source = Some(current);
+                    slot.set(Some(held));
+                } else {
+                    TISSelectInputSource(current.as_ptr());
+                    CFRelease(current.as_ptr() as CFTypeRef);
+                }
+            });
+        } else {
+            CFRelease(current.as_ptr() as CFTypeRef);
+        }
+    }
+}
 
 /// Returns true if the current keyboard input source is a composition-based IME
 /// (e.g. Japanese Hiragana, Korean, Chinese Pinyin) that produces non-ASCII output.
@@ -3621,7 +3701,9 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
     }
 
     let executor = lock.foreground_executor.clone();
+    let view = lock.native_view;
     drop(lock);
+    if !is_active { restore_keyboard_source(view); }
     crate::fast::composition::window_activation_changed(&window_state, is_active);
 
     let a11y_events = {
