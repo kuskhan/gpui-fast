@@ -821,6 +821,7 @@ layout_style! {
     flex_shrink: f32,
     grid_rows: Option<GridTemplate>,
     grid_cols: Option<GridTemplate>,
+    grid_col_widths: Option<std::sync::Arc<[f32]>>,
     grid_location: Option<crate::GridLocation>,
 }
 
@@ -895,7 +896,12 @@ impl LayoutStyle {
             flex_grow: self.flex_grow,
             flex_shrink: self.flex_shrink,
             grid_template_rows: to_grid_repeat(&self.grid_rows),
-            grid_template_columns: to_grid_repeat(&self.grid_cols),
+            grid_template_columns: match &self.grid_col_widths {
+                Some(widths) => widths.iter()
+                    .map(|width| taffy::GridTemplateComponent::Single(length(*width * scale_factor)))
+                    .collect(),
+                None => to_grid_repeat(&self.grid_cols),
+            },
             grid_row: self
                 .grid_location
                 .as_ref()
