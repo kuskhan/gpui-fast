@@ -1632,6 +1632,7 @@ pub struct Window {
         SingleSubscriberSet<Box<dyn FnMut(WindowVisibility, &mut Window, &mut App) -> bool>>,
     pub(crate) hovered: Rc<Cell<bool>>,
     pub(crate) needs_present: Rc<Cell<bool>>,
+    pub(crate) present_in_transaction: Cell<bool>,
     /// The rendered scene's [`Scene::animation_frame_interval`]. While it is
     /// `Some`, the scene must keep being presented even when nothing is redrawn.
     scene_animation_interval: Rc<Cell<Option<Duration>>>,
@@ -2842,6 +2843,7 @@ impl Window {
             visibility_observers: SingleSubscriberSet::new(),
             hovered,
             needs_present,
+            present_in_transaction: Cell::new(false),
             scene_animation_interval,
             input_rate_tracker,
             #[cfg(feature = "profiler")]
@@ -3631,6 +3633,10 @@ impl Window {
         arena.clear(cx);
         captured
     }
+
+    /// Presents the next frame with native view changes in the same Core
+    /// Animation transaction on macOS. Other platforms present as usual.
+    pub fn present_next_frame_in_transaction(&self) { self.present_in_transaction.set(true); }
 
     /// Whether the window has an invalidation waiting to be drawn.
     pub fn needs_draw(&self) -> bool { self.invalidator.is_dirty() }
@@ -10327,6 +10333,18 @@ mod tests {
             assert_eq!(callbacks.get(), 1);
             let _ = window.render_offscreen(cx);
             assert_eq!(callbacks.get(), 1);
+        }).unwrap();
+    }
+
+    #[gpui::test]
+    fn present_transaction_is_consumed_at_presentation(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| EmptyView);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.present_next_frame_in_transaction();
+            window.draw(cx).clear(cx);
+            assert!(window.present_in_transaction.get());
+            window.present();
+            assert!(!window.present_in_transaction.get());
         }).unwrap();
     }
 
