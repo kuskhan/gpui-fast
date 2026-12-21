@@ -349,12 +349,15 @@ impl PlatformTextSystem for CosmicTextSystem {
             state.font_ids_by_family_cache[&key].as_ref()
         };
 
-        let candidates: SmallVec<[FontId; 4]> = candidates
+        let primary: SmallVec<[FontId; 4]> = candidates
             .iter()
             .copied()
             .filter(|&font_id| state.can_be_primary(font_id))
             .collect();
-        let ix = find_best_match(font, &candidates, &state)?;
+        // Symbol-only families such as KaTeX Size have no Latin 'm'.
+        // Prefer text faces when available, but keep a requested symbol family.
+        let candidates = if primary.is_empty() { candidates } else { primary.as_slice() };
+        let ix = find_best_match(font, candidates, &state)?;
         let font_id = candidates[ix];
 
         let font_id = state.instance_for_weight(font_id, key, font.weight)?;

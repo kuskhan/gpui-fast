@@ -1168,11 +1168,15 @@ fn resolve_font_uncached(text_system: &crate::TextSystem, font: &crate::Font) ->
     // present but each with traits CoreText can't read, skipped as
     // unusable, while the system UI font resolved: draw the text with a
     // font that resolved rather than take the application down.
-    let Some(font_id) = first_resolved_font(text_system) else {
+    let Some(font_id) = first_resolved_font(text_system).or_else(|| {
+        first_available_family(text_system.platform_text_system.all_font_names(), font, |candidate| {
+            cached_font_id(text_system, candidate, font, &mut None)
+        })
+    }) else {
         return text_system.resolve_font_uncached(font);
     };
     log::error!(
-        "failed to resolve font {font:?} or any of the fallbacks{}; using {font_id:?}, the first font that resolved",
+        "failed to resolve font {font:?} or any of the fallbacks{}; using {font_id:?}, an available font",
         font_error
             .map(|error| format!(" ({error:#})"))
             .unwrap_or_default(),
@@ -1182,6 +1186,36 @@ fn resolve_font_uncached(text_system: &crate::TextSystem, font: &crate::Font) ->
         crate::text_system::CachedFont::Fallback(font_id),
     );
     font_id
+}
+
+fn first_available_family(
+    mut families: Vec<String>,
+    requested: &crate::Font,
+    mut lookup: impl FnMut(&crate::Font) -> Option<crate::FontId>,
+) -> Option<crate::FontId> {
+    families.sort_unstable();
+    families.dedup();
+    families.into_iter().find_map(|family| {
+        lookup(&crate::Font { family: family.into(), features: Default::default(), fallbacks: None, ..requested.clone() })
+    })
+}
+
+#[cfg(test)]
+mod last_available_font_tests {
+    use super::first_available_family;
+
+    #[::core::prelude::v1::test]
+    fn can_use_an_installed_family_outside_the_default_stack() {
+        let requested = crate::font("Missing").bold().italic();
+        let mut tried = Vec::new();
+        let found = first_available_family(vec!["Other".into(), "Broken".into(), "Available".into()], &requested, |font| {
+            assert_eq!((font.weight, font.style), (requested.weight, requested.style));
+            tried.push(font.family.to_string());
+            (font.family.as_str() == "Other").then_some(crate::FontId(9))
+        });
+        assert_eq!(found, Some(crate::FontId(9)));
+        assert_eq!(tried, ["Available", "Broken", "Other"]);
+    }
 }
 
 /// The first font the text system resolved as asked: the lowest font id,
