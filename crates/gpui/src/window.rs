@@ -3172,15 +3172,16 @@ impl Window {
         if self.composition_end.is_some() && on_focus_change { return }
         if let Some(focus) = self.focus {
             self.composition_end = Some((focus, end, on_focus_change));
-            self.defer(cx, |window, cx| window.complete_composition(cx));
+            self.defer(cx, |window, cx| window.complete_composition(cx, true));
         }
     }
 
-    fn complete_composition(&mut self, cx: &mut App) {
-        let Some((focus, end, on_focus_change)) = self.composition_end.take() else { return };
+    fn complete_composition(&mut self, cx: &mut App, defer_if_detached: bool) {
+        let Some(request @ (focus, end, on_focus_change)) = self.composition_end.take() else { return };
         if on_focus_change && self.focus == Some(focus) { return }
 
         let mut installed = self.platform_window.take_input_handler();
+        let can_defer = defer_if_detached && installed.is_none();
         let next_slot = self.next_frame.input_handlers.iter().position(|slot| {
             slot.as_ref().is_some_and(|input| input.focus_id() == Some(focus))
         });
@@ -3195,8 +3196,15 @@ impl Window {
         let selected = installed.as_mut().filter(|input| input.focus_id() == Some(focus)).or(cached.as_mut());
         // With the handler detached, resetting the platform context cannot
         // commit the marked text a second time through its native callback.
-        if let Some(input) = selected && input.finish_composition_during_update(end, self, cx) {
-            self.platform_window.discard_native_marked_text();
+        if let Some(input) = selected {
+            if input.finish_composition_during_update(end, self, cx) {
+                self.platform_window.discard_native_marked_text();
+                self.refresh();
+            }
+        } else if can_defer {
+            // A native input callback may still hold the departing handler.
+            // Try once at draw time, after the platform can return it.
+            self.composition_end = Some(request);
             self.refresh();
         }
         match (next_slot, old_slot) {
@@ -4488,7 +4496,7 @@ impl Window {
 
         // Focus can move during layout. The old frame's input handler is still
         // available here, before registering the new frame's input handler.
-        self.complete_composition(cx);
+        self.complete_composition(cx, false);
 
         // Register requested input handler with the platform window.
         // Use .take() instead of .pop() to preserve Vec length, so that cached
