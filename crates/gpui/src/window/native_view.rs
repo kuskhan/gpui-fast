@@ -705,6 +705,7 @@ mod tests {
         let other_window = cx.add_window(|_, cx| TestView {
             native_view,
             other_focus: cx.focus_handle(),
+            next_focus: cx.focus_handle(),
             actions: Vec::new(),
             keys: Vec::new(),
             presses: Vec::new(),
@@ -712,7 +713,9 @@ mod tests {
             unmark_count: 0,
             cancel_count: 0,
             has_marked_text: false,
-            explicitly_end_new_focus: false,
+            next_has_marked_text: false,
+            completions: Vec::new(),
+            mark_focus_move: MarkFocusMove::NativeView,
         });
         cx.run_until_parked();
 
@@ -784,41 +787,125 @@ mod tests {
         cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
         let frame = RequestFrameOptions { require_presentation: true, ..Default::default() };
 
-        for (completed, (text, explicitly_end_new_focus)) in [("한", false), ("に", true)].into_iter().enumerate() {
-            window.update(cx, |view, window, cx| {
-                window.set_commit_composition_on_focus_change(true);
-                window.focus(&view.other_focus, cx);
-                view.explicitly_end_new_focus = explicitly_end_new_focus;
-            }).unwrap();
+        for (completed, (text, next_move)) in [("한", MarkFocusMove::NativeView), ("に", MarkFocusMove::FinishNext)].into_iter().enumerate() {
+            prepare_native_mark(window, next_move, cx);
             platform.simulate_frame_request(frame);
-
-            // AppKit takes the handler out of the platform while it calls it.
-            let mut input = window.update(cx, |_, window, _| {
-                window.platform_window.take_input_handler().expect("focused input handler")
-            }).unwrap();
-            input.replace_and_mark_text_in_range(None, text, Some(1..1));
-            window.update(cx, |view, window, _| {
+            send_native_mark(window, text, cx);
+            window.update(cx, |view, _, _| {
                 assert!(view.has_marked_text);
                 assert_eq!(view.unmark_count, completed);
-                window.platform_window.set_input_handler(input);
             }).unwrap();
 
             platform.simulate_frame_request(frame);
-            platform.simulate_frame_request(frame);
             window.update(cx, |view, window, cx| {
-                assert!(view.native_view.focus_handle(cx).is_focused(window));
+                let focus = match next_move {
+                    MarkFocusMove::NativeView => view.native_view.focus_handle(cx),
+                    _ => view.next_focus.clone(),
+                };
+                assert!(focus.is_focused(window));
+                assert!(window.needs_draw(), "ending a mark after paint schedules a redraw");
                 assert!(!view.has_marked_text);
                 assert_eq!(view.unmark_count, completed + 1);
                 assert_eq!(view.cancel_count, 0);
+                if completed == 1 {
+                    assert!(!view.next_has_marked_text);
+                    assert_eq!(view.completions, ["old commit", "next cancel"]);
+                }
             }).unwrap();
+            platform.simulate_frame_request(frame);
         }
     }
+
+    #[gpui::test]
+    fn refocusing_during_the_callback_keeps_the_original_mark(cx: &mut TestAppContext) {
+        let window = open_window(cx);
+        let platform = cx.test_window(window.into());
+        cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
+        let frame = RequestFrameOptions { require_presentation: true, ..Default::default() };
+        prepare_native_mark(window, MarkFocusMove::Return, cx);
+        platform.simulate_frame_request(frame);
+        send_native_mark(window, "한", cx);
+
+        platform.simulate_frame_request(frame);
+        window.update(cx, |view, window, _| {
+            assert!(view.other_focus.is_focused(window));
+            assert!(view.has_marked_text);
+            assert!(view.completions.is_empty());
+        }).unwrap();
+    }
+
+    #[gpui::test]
+    fn an_unrelated_explicit_request_does_not_displace_a_departure(cx: &mut TestAppContext) {
+        let window = open_window(cx);
+        window.update(cx, |view, window, cx| {
+            window.focus(&view.other_focus, cx);
+            view.has_marked_text = true;
+        }).unwrap();
+        cx.run_until_parked();
+
+        window.update(cx, |view, window, cx| {
+            window.focus(&view.next_focus, cx);
+            window.finish_composition(crate::CompositionEnd::Cancel, cx);
+            window.focus(&view.other_focus, cx);
+            window.set_commit_composition_on_focus_change(true);
+            window.focus(&view.native_view.focus_handle(cx), cx);
+        }).unwrap();
+
+        window.update(cx, |view, _, _| {
+            assert!(!view.has_marked_text);
+            assert_eq!(view.completions, ["old commit"]);
+        }).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_request_added_during_a_draw_time_completion_gets_an_effect(cx: &mut TestAppContext) {
+        let window = open_window(cx);
+        let platform = cx.test_window(window.into());
+        cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
+        let frame = RequestFrameOptions { require_presentation: true, ..Default::default() };
+        prepare_native_mark(window, MarkFocusMove::FinishFromCallback, cx);
+        platform.simulate_frame_request(frame);
+        send_native_mark(window, "に", cx);
+
+        platform.simulate_frame_request(frame);
+        // The callback appended a request while the transient request was
+        // still queued. Its effect runs without needing a second frame.
+        window.update(cx, |view, window, _| {
+            assert!(view.next_focus.is_focused(window));
+            assert!(!view.has_marked_text);
+            assert!(!view.next_has_marked_text);
+            assert_eq!(view.completions, ["old commit", "next commit"]);
+        }).unwrap();
+    }
+
+    fn prepare_native_mark(window: WindowHandle<TestView>, next_move: MarkFocusMove, cx: &mut TestAppContext) {
+        window.update(cx, |view, window, cx| {
+            window.set_commit_composition_on_focus_change(true);
+            window.focus(&view.other_focus, cx);
+            view.mark_focus_move = next_move;
+            view.next_has_marked_text = true;
+            view.completions.clear();
+        }).unwrap();
+    }
+
+    fn send_native_mark(window: WindowHandle<TestView>, text: &str, cx: &mut TestAppContext) {
+        // AppKit takes the handler out of the platform while it calls it.
+        let mut input = window.update(cx, |_, window, _| {
+            window.platform_window.take_input_handler().expect("focused input handler")
+        }).unwrap();
+        input.replace_and_mark_text_in_range(None, text, Some(1..1));
+        window.update(cx, |_, window, _| window.platform_window.set_input_handler(input)).unwrap();
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum MarkFocusMove { NativeView, FinishNext, Return, FinishFromCallback }
 
     actions!(native_view_tests, [Reserved, Ordinary]);
 
     struct TestView {
         native_view: NativeView,
         other_focus: FocusHandle,
+        next_focus: FocusHandle,
         actions: Vec<&'static str>,
         /// The key presses dispatched to the window's content.
         keys: Vec<String>,
@@ -829,7 +916,9 @@ mod tests {
         unmark_count: usize,
         cancel_count: usize,
         has_marked_text: bool,
-        explicitly_end_new_focus: bool,
+        next_has_marked_text: bool,
+        completions: Vec<&'static str>,
+        mark_focus_move: MarkFocusMove,
     }
 
     impl Render for TestView {
@@ -906,7 +995,26 @@ mod tests {
                             canvas(
                                 |_, _, _| {},
                                 move |_, _, window, cx| {
-                                    window.handle_input(&focus, TestInput { view }, cx);
+                                    window.handle_input(&focus, TestInput { view, next: false }, cx);
+                                },
+                            )
+                            .size_full()
+                        }),
+                )
+                .child(
+                    div()
+                        .track_focus(&self.next_focus)
+                        .absolute()
+                        .bottom_0()
+                        .right_0()
+                        .size(px(12.))
+                        .child({
+                            let focus = self.next_focus.clone();
+                            let view = cx.entity();
+                            canvas(
+                                |_, _, _| {},
+                                move |_, _, window, cx| {
+                                    window.handle_input(&focus, TestInput { view, next: true }, cx);
                                 },
                             )
                             .size_full()
@@ -918,6 +1026,7 @@ mod tests {
     /// Reaches its view as an element's input handler does, by updating it.
     struct TestInput {
         view: Entity<TestView>,
+        next: bool,
     }
 
     impl InputHandler for TestInput {
@@ -931,7 +1040,9 @@ mod tests {
         }
 
         fn marked_text_range(&mut self, _: &mut Window, cx: &mut App) -> Option<Range<usize>> {
-            self.view.read(cx).has_marked_text.then_some(2..6)
+            let view = self.view.read(cx);
+            let marked = if self.next { view.next_has_marked_text } else { view.has_marked_text };
+            marked.then_some(2..6)
         }
 
         fn text_for_range(
@@ -948,8 +1059,14 @@ mod tests {
             assert_eq!(range, Some(2..6));
             assert!(text.is_empty());
             self.view.update(cx, |view, _| {
-                view.has_marked_text = false;
-                view.cancel_count += 1;
+                if self.next {
+                    view.next_has_marked_text = false;
+                    view.completions.push("next cancel");
+                } else {
+                    view.has_marked_text = false;
+                    view.cancel_count += 1;
+                    view.completions.push("old cancel");
+                }
             });
         }
 
@@ -963,18 +1080,38 @@ mod tests {
         ) {
             self.view.update(cx, |view, cx| {
                 view.has_marked_text = true;
-                window.focus(&view.native_view.focus_handle(cx), cx);
-                if view.explicitly_end_new_focus {
-                    window.finish_composition(crate::CompositionEnd::Commit, cx);
-                    window.finish_composition(crate::CompositionEnd::Cancel, cx);
+                match view.mark_focus_move {
+                    MarkFocusMove::NativeView => window.focus(&view.native_view.focus_handle(cx), cx),
+                    MarkFocusMove::FinishNext | MarkFocusMove::Return => {
+                        window.focus(&view.next_focus, cx);
+                        window.finish_composition(crate::CompositionEnd::Commit, cx);
+                        window.finish_composition(crate::CompositionEnd::Cancel, cx);
+                        if view.mark_focus_move == MarkFocusMove::Return {
+                            window.focus(&view.other_focus, cx);
+                        }
+                    }
+                    MarkFocusMove::FinishFromCallback => {
+                        window.focus(&cx.focus_handle(), cx);
+                        window.finish_composition(crate::CompositionEnd::Cancel, cx);
+                        window.focus(&view.next_focus, cx);
+                    }
                 }
             });
         }
 
-        fn unmark_text(&mut self, _: &mut Window, cx: &mut App) {
-            self.view.update(cx, |view, _| {
-                view.has_marked_text = false;
-                view.unmark_count += 1;
+        fn unmark_text(&mut self, window: &mut Window, cx: &mut App) {
+            self.view.update(cx, |view, cx| {
+                if self.next {
+                    view.next_has_marked_text = false;
+                    view.completions.push("next commit");
+                } else {
+                    view.has_marked_text = false;
+                    view.unmark_count += 1;
+                    view.completions.push("old commit");
+                    if view.mark_focus_move == MarkFocusMove::FinishFromCallback {
+                        window.finish_composition(crate::CompositionEnd::Commit, cx);
+                    }
+                }
             });
         }
 
@@ -1001,6 +1138,7 @@ mod tests {
         cx.add_window(|window, cx| TestView {
             native_view: new_native_view(window, cx),
             other_focus: cx.focus_handle(),
+            next_focus: cx.focus_handle(),
             actions: Vec::new(),
             keys: Vec::new(),
             presses: Vec::new(),
@@ -1008,7 +1146,9 @@ mod tests {
             unmark_count: 0,
             cancel_count: 0,
             has_marked_text: false,
-            explicitly_end_new_focus: false,
+            next_has_marked_text: false,
+            completions: Vec::new(),
+            mark_focus_move: MarkFocusMove::NativeView,
         })
     }
 
