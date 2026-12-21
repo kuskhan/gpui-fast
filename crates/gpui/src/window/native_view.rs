@@ -835,6 +835,42 @@ mod tests {
     }
 
     #[gpui::test]
+    fn composing_option_shortcuts_distinguish_unmatched_consumed_and_forwarded(cx: &mut TestAppContext) {
+        use crate::{AnyWindowHandle, ComposingShortcutOutcome};
+
+        cx.update(|cx| cx.bind_keys([
+            KeyBinding::new("alt-m", Ordinary, None),
+            KeyBinding::new("alt-n", Propagating, None),
+        ]));
+        let window = open_window(cx);
+        let handle: AnyWindowHandle = window.into();
+        window.update(cx, |view, window, cx| window.focus(&view.other_focus, cx)).unwrap();
+        cx.run_until_parked();
+
+        for (key, expected, expected_actions) in [
+            ("alt-k", ComposingShortcutOutcome::Unmatched, &[][..]),
+            ("alt-m", ComposingShortcutOutcome::Consumed, &["ordinary"][..]),
+            ("alt-n", ComposingShortcutOutcome::ForwardToInputMethod, &["propagating"][..]),
+        ] {
+            window.update(cx, |view, _, _| {
+                view.has_marked_text = true;
+                view.actions.clear();
+                view.completions.clear();
+            }).unwrap();
+            let keystroke = Keystroke::parse(key).unwrap();
+            let event = KeyDownEvent { keystroke, is_held: false, prefer_character_input: false };
+            let outcome = handle.update(cx, |_, window, cx| window.dispatch_composing_shortcut(event, cx)).unwrap();
+            assert_eq!(outcome, expected, "{key}");
+            window.update(cx, |view, _, _| {
+                let unmatched = expected == ComposingShortcutOutcome::Unmatched;
+                assert_eq!(view.has_marked_text, unmatched, "{key}");
+                assert_eq!(view.completions.as_slice(), if unmatched { &[][..] } else { &["old commit"][..] }, "{key}");
+                assert_eq!(view.actions.as_slice(), expected_actions, "{key}");
+            }).unwrap();
+        }
+    }
+
+    #[gpui::test]
     fn an_unrelated_explicit_request_does_not_displace_a_departure(cx: &mut TestAppContext) {
         let window = open_window(cx);
         window.update(cx, |view, window, cx| {
@@ -900,7 +936,7 @@ mod tests {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum MarkFocusMove { NativeView, FinishNext, Return, FinishFromCallback }
 
-    actions!(native_view_tests, [Reserved, Ordinary]);
+    actions!(native_view_tests, [Reserved, Ordinary, Propagating]);
 
     struct TestView {
         native_view: NativeView,
@@ -927,6 +963,10 @@ mod tests {
                 .size_full()
                 .on_action(cx.listener(|this, _: &Reserved, _, _| this.actions.push("reserved")))
                 .on_action(cx.listener(|this, _: &Ordinary, _, _| this.actions.push("ordinary")))
+                .on_action(cx.listener(|this, _: &Propagating, _, cx| {
+                    this.actions.push("propagating");
+                    cx.propagate();
+                }))
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {
                     this.keys.push(event.keystroke.key.clone())
                 }))
