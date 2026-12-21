@@ -1108,6 +1108,34 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn korean_and_japanese_fallback_faces_keep_their_glyph_identity() {
+        let fonts = AppleTextSystem::new();
+        for (family, letters) in [("Apple SD Gothic Neo", "한글"), ("Hiragino Sans", "日本語かな")] {
+            for explicit in [false, true] {
+                let mut request = font("Helvetica");
+                if explicit {
+                    request.fallbacks = Some(FontFallbacks(Arc::new(vec![family.into()])));
+                }
+                let primary = fonts.font_id(&request).unwrap();
+                let chosen = fonts.font_id(&font(family)).unwrap();
+                for character in letters.chars() {
+                    assert!(fonts.glyph_for_char(primary, character).is_none());
+                    let text = character.to_string();
+                    let layout = fonts.layout_line(&text, px(20.), &[FontRun { font_id: primary, len: text.len() }]);
+                    let run = &layout.runs[0];
+                    let actual = run.glyphs[0].id;
+                    assert_ne!(run.font_id, primary);
+                    assert_eq!(Some(actual), fonts.glyph_for_char(run.font_id, character));
+                    if explicit {
+                        assert_eq!(Some(actual), fonts.glyph_for_char(chosen, character), "fallback for {character}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn glyph_outlines_use_font_units_and_the_synthetic_italic_shear() {
         use gpui::GlyphOutlineCmd::{Close, MoveTo};
