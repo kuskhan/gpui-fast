@@ -85,7 +85,15 @@ pub(crate) struct Arena {
     current_chunk_index: usize,
     chunk_size: NonZeroUsize,
     scope_depth: usize,
+    /// The most chunks any clear in the current round of `TRIM_EVERY` found in use.
+    recent_peak: usize,
+    clears: usize,
 }
+
+/// Every this many clears, chunks past the round's peak use go back to the allocator. One frame
+/// that builds a huge tree (a list of 15,000 rows) otherwise keeps its chunks, hundreds of MB,
+/// for the rest of the process; a steady frame size reallocates nothing.
+const TRIM_EVERY: usize = 16;
 
 impl Drop for Arena {
     fn drop(&mut self) {
@@ -103,6 +111,8 @@ impl Arena {
             current_chunk_index: 0,
             chunk_size,
             scope_depth: 0,
+            recent_peak: 1,
+            clears: 0,
         }
     }
 
@@ -154,7 +164,14 @@ impl Arena {
         for chunk_index in 0..=self.current_chunk_index {
             self.chunks[chunk_index].reset();
         }
+        self.recent_peak = self.recent_peak.max(self.current_chunk_index + 1);
         self.current_chunk_index = 0;
+        self.clears += 1;
+        if self.clears >= TRIM_EVERY {
+            self.chunks.truncate(self.recent_peak);
+            self.clears = 0;
+            self.recent_peak = 1;
+        }
     }
 
     #[inline(always)]
@@ -309,6 +326,32 @@ mod tests {
         arena.alloc(|| 4u32);
 
         assert_eq!(arena.capacity(), 24);
+    }
+
+    #[test]
+    fn test_arena_trims_after_a_big_frame() {
+        let mut arena = Arena::new(8);
+        // One big frame: 100 chunks.
+        for i in 0..100 { arena.alloc(|| i as u64); }
+        arena.clear();
+        assert_eq!(arena.capacity(), 800);
+        // Then small frames of 3 chunks: the rest goes at the end of the round.
+        for _ in 1..TRIM_EVERY {
+            for i in 0..3 { arena.alloc(|| i as u64); }
+            arena.clear();
+        }
+        assert_eq!(arena.capacity(), 800);
+        for _ in 0..TRIM_EVERY {
+            for i in 0..3 { arena.alloc(|| i as u64); }
+            arena.clear();
+        }
+        assert_eq!(arena.capacity(), 24);
+        // A steady size keeps its chunks.
+        for _ in 0..3 * TRIM_EVERY {
+            for i in 0..3 { arena.alloc(|| i as u64); }
+            arena.clear();
+            assert_eq!(arena.capacity(), 24);
+        }
     }
 
     #[test]
