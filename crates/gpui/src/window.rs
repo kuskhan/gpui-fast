@@ -54,6 +54,7 @@ use std::{
     any::{Any, TypeId},
     borrow::Cow,
     cell::{Cell, RefCell},
+    collections::VecDeque,
     cmp,
     fmt::{Debug, Display},
     hash::{Hash, Hasher},
@@ -1664,7 +1665,7 @@ pub struct Window {
     pub(crate) focus: Option<FocusId>,
     focus_enabled: bool,
     commit_composition_on_focus_change: bool,
-    composition_end: Option<(FocusId, crate::CompositionEnd, bool)>,
+    composition_ends: VecDeque<(FocusId, crate::CompositionEnd, bool)>,
     /// Incremented every time focus moves. Used to invalidate a
     /// pending keyboard activation state when focus changes.
     pub(crate) focus_generation: u64,
@@ -2887,7 +2888,7 @@ impl Window {
             focus: None,
             focus_enabled: true,
             commit_composition_on_focus_change: false,
-            composition_end: None,
+            composition_ends: VecDeque::new(),
             focus_generation: 0,
             pending_input: None,
             pending_modifier: ModifierState::default(),
@@ -3169,50 +3170,71 @@ impl Window {
 
     fn request_composition_end(&mut self, end: crate::CompositionEnd, on_focus_change: bool, cx: &mut App) {
         if !self.platform_window.supports_composition_finish() { return }
-        if self.composition_end.is_some() && on_focus_change { return }
-        if let Some(focus) = self.focus {
-            self.composition_end = Some((focus, end, on_focus_change));
+        let Some(focus) = self.focus else { return };
+        let pending = !self.composition_ends.is_empty();
+        // Only the first departing focus before effects flush can own the
+        // current composition. An explicit request can still target the new input.
+        if pending && on_focus_change { return }
+
+        let request = (focus, end, on_focus_change);
+        if let Some(earlier) = self.composition_ends.iter_mut().find(|earlier| earlier.0 == focus) {
+            *earlier = request;
+        } else {
+            self.composition_ends.push_back(request);
+        }
+        if !pending {
             self.defer(cx, |window, cx| window.complete_composition(cx, true));
         }
     }
 
     fn complete_composition(&mut self, cx: &mut App, defer_if_detached: bool) {
-        let Some(request @ (focus, end, on_focus_change)) = self.composition_end.take() else { return };
-        if on_focus_change && self.focus == Some(focus) { return }
+        // Completing a composition can run application code. Leave additional
+        // requests it appends to the next effect or draw.
+        for _ in 0..self.composition_ends.len() {
+            let Some(request @ (focus, end, on_focus_change)) = self.composition_ends.pop_front() else { break };
+            if on_focus_change && self.focus == Some(focus) { continue }
 
-        let mut installed = self.platform_window.take_input_handler();
-        let can_defer = defer_if_detached && installed.is_none();
-        let next_slot = self.next_frame.input_handlers.iter().position(|slot| {
-            slot.as_ref().is_some_and(|input| input.focus_id() == Some(focus))
-        });
-        let old_slot = self.rendered_frame.input_handlers.iter().position(|slot| {
-            slot.as_ref().is_some_and(|input| input.focus_id() == Some(focus))
-        });
-        let mut cached = match (next_slot, old_slot) {
-            (Some(index), _) => self.next_frame.input_handlers[index].take(),
-            (None, Some(index)) => self.rendered_frame.input_handlers[index].take(),
-            (None, None) => None,
-        };
-        let selected = installed.as_mut().filter(|input| input.focus_id() == Some(focus)).or(cached.as_mut());
-        // With the handler detached, resetting the platform context cannot
-        // commit the marked text a second time through its native callback.
-        if let Some(input) = selected {
-            if input.finish_composition_during_update(end, self, cx) {
-                self.platform_window.discard_native_marked_text();
-                self.refresh();
+            let mut installed = self.platform_window.take_input_handler();
+            // The native callback can still own the departing handler. An
+            // explicit request for the new focus can also arrive before its
+            // handler has been painted and installed.
+            let can_defer = defer_if_detached
+                && (installed.is_none() || !on_focus_change && self.focus == Some(focus));
+            let next_slot = self.next_frame.input_handlers.iter().position(|slot| {
+                slot.as_ref().is_some_and(|input| input.focus_id() == Some(focus))
+            });
+            let old_slot = self.rendered_frame.input_handlers.iter().position(|slot| {
+                slot.as_ref().is_some_and(|input| input.focus_id() == Some(focus))
+            });
+            let mut cached = match (next_slot, old_slot) {
+                (Some(index), _) => self.next_frame.input_handlers[index].take(),
+                (None, Some(index)) => self.rendered_frame.input_handlers[index].take(),
+                (None, None) => None,
+            };
+            let selected = installed.as_mut().filter(|input| input.focus_id() == Some(focus)).or(cached.as_mut());
+            // With the handler detached, resetting the platform context cannot
+            // commit the marked text a second time through its native callback.
+            let retry = selected.is_none() && can_defer;
+            if let Some(input) = selected {
+                if input.finish_composition_during_update(end, self, cx) {
+                    self.platform_window.discard_native_marked_text();
+                    self.refresh();
+                }
             }
-        } else if can_defer {
-            // A native input callback may still hold the departing handler.
-            // Try once at draw time, after the platform can return it.
-            self.composition_end = Some(request);
-            self.refresh();
+            match (next_slot, old_slot) {
+                (Some(index), _) => self.next_frame.input_handlers[index] = cached,
+                (None, Some(index)) => self.rendered_frame.input_handlers[index] = cached,
+                (None, None) => {}
+            }
+            if let Some(input) = installed { self.platform_window.set_input_handler(input); }
+            if retry {
+                // Give the handler one more chance at draw time. Keep later
+                // requests in order until the departing input can finish.
+                self.composition_ends.push_front(request);
+                self.refresh();
+                break;
+            }
         }
-        match (next_slot, old_slot) {
-            (Some(index), _) => self.next_frame.input_handlers[index] = cached,
-            (None, Some(index)) => self.rendered_frame.input_handlers[index] = cached,
-            (None, None) => {}
-        }
-        if let Some(input) = installed { self.platform_window.set_input_handler(input); }
     }
 
     /// Move focus to the element associated with the given [`FocusHandle`].
