@@ -21,7 +21,7 @@ use core_text::{
     font::{CTFont, CTFontNameSpecifier},
     font_collection::CTFontCollectionRef,
     font_descriptor::{
-        CTFontDescriptor, kCTFontSlantTrait, kCTFontSymbolicTrait, kCTFontWeightTrait,
+        CTFontDescriptor, kCTFontDefaultOrientation, kCTFontSlantTrait, kCTFontSymbolicTrait, kCTFontWeightTrait,
         kCTFontWidthTrait,
     },
     line::CTLine,
@@ -30,7 +30,6 @@ use core_text::{
 use font_kit::{
     font::Font as FontKitFont,
     handle::Handle,
-    hinting::HintingOptions,
     metrics::Metrics,
     properties::{Style as FontkitStyle, Weight as FontkitWeight},
     source::SystemSource,
@@ -497,17 +496,20 @@ impl AppleTextSystemState {
 
     fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
         let font = &self.fonts[params.font_id.0];
-        let scale = crate::fast::synthetic_italic::raster_transform(
-            params.scale_factor,
-            self.italics.contains(params.font_id),
+        let glyph = u16::try_from(params.glyph_id.0)?;
+        anyhow::ensure!(u32::from(glyph) < font.glyph_count(), "glyph is outside the font");
+        // The system face chooses its optical size at the point size used
+        // here. Scaling bounds from the face's default size clips some glyphs.
+        let sized = crate::fast::synthetic_italic::sized(
+            font, f32::from(params.font_size).into(), self.italics.contains(params.font_id),
         );
-        let bounds: Bounds<DevicePixels> = bounds_from_rect_i(font.raster_bounds(
-            params.glyph_id.0,
-            params.font_size.into(),
-            scale,
-            HintingOptions::None,
-            font_kit::canvas::RasterizationOptions::GrayscaleAa,
-        )?);
+        let rect = sized.get_bounding_rects_for_glyphs(kCTFontDefaultOrientation, &[glyph]);
+        // The bitmap has a top-left origin, while CoreText measures y up.
+        let rect = RectF::new(
+            Vector2F::new(rect.origin.x as f32, -(rect.origin.y + rect.size.height) as f32),
+            Vector2F::new(rect.size.width as f32, rect.size.height as f32),
+        );
+        let bounds = bounds_from_rect_i((rect * params.scale_factor).round_out().to_i32());
 
         // Expand the bounds by 1 pixel on each side to give CG room for anti-aliasing.
         Ok(bounds.dilate(DevicePixels(1)))
@@ -1015,7 +1017,86 @@ mod tests {
     use super::MAX_SIZED_FONTS;
     use crate::AppleTextSystem;
     use core_foundation::base::TCFType;
-    use gpui::{FontRun, PlatformTextSystem, font, px};
+    use gpui::{
+        FontFallbacks, FontFeatures, FontId, FontRun, GlyphId, PlatformTextSystem, font, px,
+    };
+    use std::sync::Arc;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn system_glyphs_fit_the_measured_bitmap_at_display_sizes() {
+        use gpui::{DevicePixels, RenderGlyphParams, point};
+
+        let fonts = AppleTextSystem::new();
+        let font_id = fonts.font_id(&font(".AppleSystemUIFont")).unwrap();
+        let border = 3;
+        for font_size in [16., 48., 96.] {
+            for scale_factor in [1., 2.] {
+                for character in ['A', 'f', 'j', 'W'] {
+                    let params = RenderGlyphParams {
+                        font_id, glyph_id: fonts.glyph_for_char(font_id, character).unwrap(),
+                        font_size: px(font_size), subpixel_variant: point(0, 0), scale_factor,
+                        is_emoji: false, subpixel_rendering: false, dilation: 0,
+                    };
+                    let bounds = fonts.glyph_raster_bounds(&params).unwrap();
+                    let (size, pixels) = fonts.rasterize_glyph(&params, bounds.dilate(DevicePixels(border))).unwrap();
+                    let (width, height, border) = (size.width.0 as usize, size.height.0 as usize, border as usize);
+                    assert!(pixels.iter().any(|alpha| *alpha != 0));
+                    for (y, row) in pixels.chunks_exact(width).enumerate() {
+                        for (x, alpha) in row.iter().enumerate() {
+                            if x < border || x >= width - border || y < border || y >= height - border {
+                                assert_eq!(*alpha, 0, "{character} at {font_size} pt and scale {scale_factor}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn color_glyph_support_is_detected_from_tables() {
+        let fonts = AppleTextSystem::new();
+        fonts
+            .add_fonts(vec![
+                std::borrow::Cow::Borrowed(include_bytes!(
+                    "../../../assets/fonts/lilex/Lilex-Regular.ttf"
+                )),
+                std::borrow::Cow::Borrowed(include_bytes!(
+                    "../../gpui/test_fonts/GpuiTestColor.ttf"
+                )),
+            ])
+            .unwrap();
+
+        let monochrome_id = fonts.font_id(&font("Lilex")).unwrap();
+        let color_id = fonts.font_id(&font("GpuiTestColor")).unwrap();
+        let state = fonts.0.read();
+        assert!(!state.is_emoji(monochrome_id));
+        assert!(state.is_emoji(color_id));
+    }
+
+    #[test]
+    fn test_reload_family_with_features_and_fallbacks() {
+        let fonts = AppleTextSystem::new();
+        let mut font = font("Helvetica");
+        let original_id = fonts.font_id(&font).unwrap();
+        font.features = FontFeatures::disable_ligatures();
+        font.fallbacks = Some(FontFallbacks(Arc::new(vec!["Times".into()])));
+        let configured_id = fonts.font_id(&font).unwrap();
+        assert_ne!(original_id, configured_id);
+        assert_eq!(fonts.font_id(&font).unwrap(), configured_id);
+        assert!(fonts.glyph_for_char(configured_id, 'm').is_some());
+        let layout = fonts.layout_line(
+            "office",
+            px(16.),
+            &[FontRun {
+                font_id: configured_id,
+                len: 6,
+            }],
+        );
+        assert_eq!(layout.len, 6);
+        assert!(!layout.runs.is_empty());
+    }
 
     #[test]
     fn test_layout_line_sets_a_lone_run_at_its_exact_size() {
