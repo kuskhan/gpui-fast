@@ -150,6 +150,29 @@ pub(crate) fn round_stroke_to_device_pixel(logical: f32, scale_factor: f32) -> f
     }
 }
 
+/// quiet.md: a length (a width or height) on whole device pixels, at least one when it is positive,
+/// as browsers keep a 0.5px box and Apple a hairline: 0.5pt at 1x rounded to nothing (#500).
+#[inline]
+pub(crate) fn round_extent_to_device_pixel(logical: f32, scale_factor: f32) -> f32 {
+    let snapped = round_to_device_pixel(logical, scale_factor);
+    if logical > 0.0 { snapped.max(1.0) } else { snapped }
+}
+
+/// quiet.md: a span `near..far` already in device pixels, its edges rounded to the nearest pixel.
+/// A span that covers some of a pixel but rounds to nothing keeps one: the pixel its middle is
+/// nearer to, so it moves less than half a pixel (#500). Widths that round to one or more pixels
+/// are left as plain edge rounding gives them.
+#[inline]
+pub(crate) fn snap_device_span(near: f32, far: f32) -> (f32, f32) {
+    let a = round_half_toward_zero(near);
+    let b = round_half_toward_zero(far).max(a);
+    if b == a && far - near > 1e-3 {
+        if (near + far) * 0.5 >= a { (a, a + 1.0) } else { (a - 1.0, a) }
+    } else {
+        (a, b)
+    }
+}
+
 #[inline]
 pub(crate) fn floor_to_device_pixel(logical: f32, scale_factor: f32) -> f32 {
     (logical * scale_factor).floor()
@@ -214,6 +237,51 @@ mod tests {
         assert_eq!(round_to_device_pixel(2.0, 2.0), 4.0);
         assert_eq!(floor_to_device_pixel(2.0, 2.0), 4.0);
         assert_eq!(ceil_to_device_pixel(2.0, 2.0), 4.0);
+    }
+
+    /// quiet.md (#500): a 0.5pt rule keeps a device pixel at every scale and offset, and any span
+    /// that plain edge rounding kept is unchanged (so 2x, where 0.5pt is already one pixel, is too).
+    #[test]
+    fn test_snap_device_span_keeps_hairlines() {
+        let old = |near: f32, far: f32| {
+            let a = round_half_toward_zero(near);
+            (a, round_half_toward_zero(far).max(a))
+        };
+        for scale in [1., 1.25, 1.5, 2., 3.] {
+            for i in -400..400 {
+                let at = 30. + i as f32 / 97.;
+                for len in [0.0_f32, 0.1, 0.25, 0.5, 0.75, 1.0, 7.4] {
+                    let (near, far) = (at * scale, (at + len) * scale);
+                    let (a, b) = snap_device_span(near, far);
+                    assert_eq!((a.fract(), b.fract()), (0., 0.), "{at}+{len} at {scale}x");
+                    let (oa, ob) = old(near, far);
+                    if len == 0. {
+                        assert_eq!((a, b), (oa, ob));
+                    } else if ob > oa {
+                        assert_eq!((a, b), (oa, ob), "{at}+{len} at {scale}x changed");
+                    } else {
+                        assert_eq!(b - a, 1., "{at}+{len} at {scale}x vanished");
+                        // the kept pixel holds the span's middle, or is next to it
+                        let mid = (near + far) / 2.;
+                        assert!(mid >= a - 0.5 && mid <= b + 0.5, "{at}+{len} at {scale}x");
+                    }
+                }
+            }
+        }
+        // across zero, where rounding toward zero sends both edges of a 1dp span to 0
+        assert_eq!(snap_device_span(-0.5, 0.5), (0., 1.));
+        assert_eq!(snap_device_span(-0.4, 0.0), (-1., 0.));
+        // 0.5pt at 2x is the one pixel it always was
+        for i in 0..200 {
+            let at = i as f32 / 37.;
+            assert_eq!(snap_device_span(at * 2., (at + 0.5) * 2.), old(at * 2., (at + 0.5) * 2.));
+        }
+        assert_eq!(round_extent_to_device_pixel(0.5, 1.), 1.);
+        assert_eq!(round_extent_to_device_pixel(0.5, 2.), 1.);
+        assert_eq!(round_extent_to_device_pixel(0.2, 1.25), 1.);
+        assert_eq!(round_extent_to_device_pixel(0., 1.), 0.);
+        assert_eq!(round_extent_to_device_pixel(-0.5, 1.), 0.);
+        assert_eq!(round_extent_to_device_pixel(8.5, 1.), 8.);
     }
 
     #[test]
