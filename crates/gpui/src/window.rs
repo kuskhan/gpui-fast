@@ -1652,6 +1652,7 @@ pub struct Window {
     focus_enabled: bool,
     commit_composition_on_focus_change: bool,
     composition_ends: VecDeque<(FocusId, crate::CompositionEnd, bool)>,
+    finishing_departed_composition: bool,
     composition_flush_scheduled: bool,
     /// Incremented every time focus moves. Used to invalidate a
     /// pending keyboard activation state when focus changes.
@@ -2865,6 +2866,7 @@ impl Window {
             focus_enabled: true,
             commit_composition_on_focus_change: false,
             composition_ends: VecDeque::new(),
+            finishing_departed_composition: false,
             composition_flush_scheduled: false,
             focus_generation: 0,
             pending_input: None,
@@ -3145,6 +3147,13 @@ impl Window {
         self.request_composition_end(end, false, cx);
     }
 
+    /// Whether an input handler is being asked to finish the composition of an input that
+    /// lost focus. A handler that forwards native events to another focused input can use
+    /// this to finish its own composition without forwarding to the incoming input.
+    pub fn is_finishing_departed_composition(&self) -> bool {
+        self.finishing_departed_composition
+    }
+
     fn request_composition_end(&mut self, end: crate::CompositionEnd, on_focus_change: bool, cx: &mut App) {
         if !self.platform_window.supports_composition_finish() { return }
         let Some(focus) = self.focus else { return };
@@ -3201,7 +3210,10 @@ impl Window {
             // commit the marked text a second time through its native callback.
             let retry = selected.is_none() && can_defer;
             if let Some(input) = selected {
-                if input.finish_composition_during_update(end, self, cx) {
+                let previous = std::mem::replace(&mut self.finishing_departed_composition, self.focus != Some(focus));
+                let finished = input.finish_composition_during_update(end, self, cx);
+                self.finishing_departed_composition = previous;
+                if finished {
                     self.platform_window.discard_native_marked_text();
                     changed = true;
                 }
