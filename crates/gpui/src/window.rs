@@ -2644,6 +2644,14 @@ impl Window {
                     .unwrap_or(DispatchEventResult::default())
             })
         });
+        platform_window.on_composing_shortcut({
+            let mut cx = cx.to_async();
+            Box::new(move |event| {
+                handle
+                    .update(&mut cx, |_, window, cx| window.dispatch_composing_shortcut(event, cx))
+                    .unwrap_or(false)
+            })
+        });
         platform_window.on_hit_test_window_control({
             let mut cx = cx.to_async();
             Box::new(move || {
@@ -7252,6 +7260,37 @@ impl Window {
         // Runs after the listeners so that a drag they start takes effect in this event. Resolving
         // the cursor any earlier would briefly select whatever is under the pointer instead.
         self.reset_cursor_style(cx);
+    }
+
+    fn dispatch_composing_shortcut(&mut self, event: KeyDownEvent, cx: &mut App) -> bool {
+        if self.invalidator.is_dirty() {
+            self.draw(cx).clear(cx);
+        }
+        let Some(focus) = self.focus else { return false };
+        let node = self.focus_node_id_in_rendered_frame(Some(focus));
+        let tree = &self.rendered_frame.dispatch_tree;
+        let mut keys: SmallVec<[Keystroke; 1]> =
+            self.pending_input_keystrokes().unwrap_or_default().iter().cloned().collect();
+        keys.push(event.keystroke.clone());
+        let (bindings, pending, _) = tree.bindings_for_input(&keys, &tree.dispatch_path(node));
+        if pending || !bindings.iter().any(|binding| self.is_action_available_on_node(&*binding.action, node, cx)) {
+            return false;
+        }
+
+        let Some(mut input) = self.platform_window.take_input_handler() else { return false };
+        let committed = input.focus_id() == Some(focus)
+            && input.finish_composition_during_update(crate::CompositionEnd::Commit, self, cx);
+        if committed {
+            // Keep the handler detached while dismissing the native mark so
+            // AppKit cannot commit the syllable again through its callback.
+            self.platform_window.discard_native_marked_text();
+            self.refresh();
+        }
+        self.platform_window.set_input_handler(input);
+        if committed && self.focus == Some(focus) {
+            self.dispatch_event(PlatformInput::KeyDown(event), cx);
+        }
+        committed
     }
 
     // If modifiers are not excessive (e.g. AltGr), and the input handler is accepting text input,

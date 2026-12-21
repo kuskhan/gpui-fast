@@ -13,9 +13,17 @@ pub(crate) fn ime_sees_key_first(keystroke: &Keystroke) -> bool {
     !keystroke.modifiers.alt
 }
 
+/// Whether `keystroke` is a printable Option chord that an exact binding may
+/// take while a composition is active (Lotion patch 0108).
+pub(crate) fn printable_option_shortcut(keystroke: &Keystroke) -> bool {
+    let modifiers = keystroke.modifiers;
+    modifiers.alt && !modifiers.control && !modifiers.function && !modifiers.platform
+        && keystroke.key_char.as_ref().is_some_and(|text| !text.is_empty() && text.chars().all(|c| !c.is_control()))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::ime_sees_key_first;
+    use super::{ime_sees_key_first, printable_option_shortcut};
     use gpui::{Keystroke, Modifiers};
 
     fn key(modifiers: Modifiers, key: &str, key_char: &str) -> Keystroke {
@@ -37,5 +45,16 @@ mod tests {
             ..Modifiers::none()
         };
         assert!(!ime_sees_key_first(&key(shift_option, "o", "\u{d8}")));
+    }
+
+    #[test]
+    fn printable_option_chords_are_composing_shortcuts() {
+        assert!(!printable_option_shortcut(&key(Modifiers::none(), "a", "a")));
+        let mut option = key(Modifiers::alt(), "2", "\u{2122}");
+        assert!(printable_option_shortcut(&option));
+        option.modifiers.control = true;
+        assert!(!printable_option_shortcut(&option));
+        let arrow = Keystroke { modifiers: Modifiers::alt(), key: "left".into(), key_char: None };
+        assert!(!printable_option_shortcut(&arrow));
     }
 }
