@@ -75,8 +75,8 @@ upstream = ["dep:gpui_upstream", "dep:gpui_platform_upstream", "gpui_platform_fa
 [dependencies]
 # Named `gpui_fast` and `gpui_platform_fast` so that either GPUI can be named
 # `gpui` by the crate roots; see `src/main.rs`.
-gpui_fast = { package = "gpui", path = "../gpui", default-features = false, features = ["test-support"], optional = true }
-gpui_platform_fast = { package = "gpui_platform", path = "../gpui_platform", default-features = false, features = ["font-kit", "wayland", "x11"], optional = true }
+gpui_fast = { package = "gpui-fast", path = "../gpui", default-features = false, features = ["test-support"], optional = true }
+gpui_platform_fast = { package = "gpui-fast-platform", path = "../gpui_platform", default-features = false, features = ["font-kit", "wayland", "x11"], optional = true }
 gpui_renderer_wgpu = { workspace = true, optional = true }
 gpui_upstream = { package = "gpui", version = "=0.3.0", optional = true }
 gpui_platform_upstream = { package = "gpui_platform", version = "=0.3.0", features = ["font-kit", "x11", "wayland"], optional = true }

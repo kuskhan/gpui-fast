@@ -1,6 +1,6 @@
 [package]
-name = "gpui_platform_web"
-version.workspace = true
+name = "gpui-fast-web"
+version = "0.1.23"
 publish.workspace = true
 edition.workspace = true
 license = "Apache-2.0"
@@ -17,6 +17,7 @@ default = ["multithreaded"]
 multithreaded = ["dep:wasm_thread", "gpui_scheduler/wasm-threads"]
 
 [lib]
+name = "gpui_platform_web"
 path = "src/gpui_platform_web.rs"
 doctest = false
 
@@ -64,11 +65,11 @@ web-sys = { workspace = true, features = [
     "Element",
     "EventTarget",
     "File",
-    "FileList",
     "FocusOptions",
     "HtmlCanvasElement",
-    "HtmlElement",
+    "FileList",
     "HtmlInputElement",
+    "HtmlElement",
     "HtmlTextAreaElement",
     "IdleDeadline",
     "IdleRequestOptions",
