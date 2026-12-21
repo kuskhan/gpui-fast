@@ -1334,6 +1334,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn draw_composed(&self, scene: crate::fast::composition::ComposedScene<'_>) {
         crate::fast::composition::draw_uncomposed(self, scene)
     }
+    /// Presents the scene in the platform's current native transaction when supported.
+    fn draw_in_transaction(&self, scene: &Scene) { self.draw(scene); }
+    /// Presents the composed scene in the platform's current native transaction when supported.
+    fn draw_composed_in_transaction(&self, scene: crate::fast::composition::ComposedScene<'_>) {
+        self.draw_composed(scene);
+    }
     fn enable_window_composition(&self) -> Result<()> {
         crate::fast::composition::unsupported("window composition")
     }

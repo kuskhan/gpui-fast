@@ -1524,18 +1524,19 @@ pub(crate) fn offscreen_scene(window: &Window) -> Result<Option<Scene>> {
 /// popups the frame draws beyond the window are presented first, and the
 /// window draws the rest.
 pub(crate) fn present(window: &mut Window) {
+    let transaction = window.present_in_transaction.take();
     let popups = crate::fast::beyond_window::present::present_popups(window);
     let Some(popups) = popups else {
-        present_window(window, None);
+        present_window(window, None, transaction);
         return;
     };
     let tails = crate::fast::beyond_window::bands::split_tails(&mut window.rendered_frame.scene);
-    present_window(window, Some(&popups));
+    present_window(window, Some(&popups), transaction);
     crate::fast::beyond_window::bands::restore_tails(&mut window.rendered_frame.scene, tails);
 }
 
 /// Presents the frame on the window, leaving out the operations `popups`.
-fn present_window(window: &mut Window, popups: Option<&[Range<usize>]>) {
+fn present_window(window: &mut Window, popups: Option<&[Range<usize>]>, transaction: bool) {
     let state = window.fast_composition.0.clone();
     let splits = {
         let state = state.borrow();
@@ -1555,9 +1556,9 @@ fn present_window(window: &mut Window, popups: Option<&[Range<usize>]>) {
         } else {
             None
         };
-        window
-            .platform_window
-            .draw(ordered.as_ref().unwrap_or(&frame.scene));
+        let scene = ordered.as_ref().unwrap_or(&frame.scene);
+        if transaction { window.platform_window.draw_in_transaction(scene); }
+        else { window.platform_window.draw(scene); }
         return;
     }
     synchronize_geometry(window);
@@ -1579,11 +1580,9 @@ fn present_window(window: &mut Window, popups: Option<&[Range<usize>]>) {
     if let Some(popups) = popups {
         crate::fast::beyond_window::present::leave_out(&mut layers, popups);
     }
-    window.platform_window.draw_composed(ComposedScene::new(
-        scene,
-        layers,
-        &window.rendered_frame.fast_composition_input,
-    ));
+    let composed = ComposedScene::new(scene, layers, &window.rendered_frame.fast_composition_input);
+    if transaction { window.platform_window.draw_composed_in_transaction(composed); }
+    else { window.platform_window.draw_composed(composed); }
 }
 
 /// Visibility and ancestor clips come from the existing managed surface tree.
