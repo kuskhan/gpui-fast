@@ -450,6 +450,18 @@ pub struct WrappedLine {
     pub(crate) decoration_runs: Vec<DecorationRun>,
 }
 
+fn paragraph_alignment(text: &str, wrapped: bool, align: TextAlign) -> TextAlign {
+    if wrapped && matches!(align, TextAlign::Left)
+        && text.chars().find(|c| c.is_alphabetic()).is_some_and(|c| {
+            crate::fast::bidi_wrap::has_rtl(c.encode_utf8(&mut [0; 4]))
+        })
+    {
+        TextAlign::Right
+    } else {
+        align
+    }
+}
+
 impl WrappedLine {
     /// The length of the underlying, unwrapped layout, in utf-8 bytes.
     pub fn len(&self) -> usize {
@@ -466,6 +478,7 @@ impl WrappedLine {
         window: &mut Window,
         _cx: &mut App,
     ) -> Result<()> {
+        let align = paragraph_alignment(&self.text, !self.wrap_boundaries.is_empty(), align);
         self.paint_rows(origin, line_height, &[], align, bounds, window, _cx)
     }
 
@@ -504,6 +517,7 @@ impl WrappedLine {
         window: &mut Window,
         _cx: &mut App,
     ) -> Result<()> {
+        let align = paragraph_alignment(&self.text, !self.wrap_boundaries.is_empty(), align);
         self.paint_background_rows(origin, line_height, &[], align, bounds, window, _cx)
     }
 
@@ -2404,5 +2418,20 @@ mod tests {
             }))
             .is_err()
         );
+    }
+}
+
+
+#[cfg(test)]
+mod wrapped_paragraph_alignment_tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn only_wrapped_paragraphs_starting_right_to_left_change_default_alignment() {
+        assert!(matches!(paragraph_alignment("אב 한국어", true, TextAlign::Left), TextAlign::Right));
+        assert!(matches!(paragraph_alignment(" — عربي 日本語", true, TextAlign::Left), TextAlign::Right));
+        assert!(matches!(paragraph_alignment("English אב", true, TextAlign::Left), TextAlign::Left));
+        assert!(matches!(paragraph_alignment("אב 한국어", false, TextAlign::Left), TextAlign::Left));
+        assert!(matches!(paragraph_alignment("אב 한국어", true, TextAlign::Center), TextAlign::Center));
     }
 }
