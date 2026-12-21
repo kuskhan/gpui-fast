@@ -167,6 +167,17 @@ impl WebPlatform {
         backend_preference: WebBackendPreference,
         canvas_font_fallback: CanvasFontFallback,
     ) -> Self {
+        Self::new_with_system_font(allow_multi_threading, backend_preference, canvas_font_fallback, "IBM Plex Sans")
+    }
+
+    /// Like `new_with_backend_and_font_fallback`, with the family that
+    /// `.SystemUIFont` stands for (the app loads it with `add_fonts`).
+    pub fn new_with_system_font(
+        allow_multi_threading: bool,
+        backend_preference: WebBackendPreference,
+        canvas_font_fallback: CanvasFontFallback,
+        system_font: &str,
+    ) -> Self {
         let browser_window =
             web_sys::window().expect("must be running in a browser window context");
         let platform_info = crate::events::platform_info(&browser_window);
@@ -175,7 +186,7 @@ impl WebPlatform {
             allow_multi_threading,
         ));
         let foreground_executor = ForegroundExecutor::new(dispatcher);
-        let text_system = Arc::new(WebTextSystem::new("IBM Plex Sans", canvas_font_fallback));
+        let text_system = Arc::new(WebTextSystem::new(system_font, canvas_font_fallback));
         let text_system: Arc<dyn PlatformTextSystem> = text_system;
         let active_display: Rc<dyn PlatformDisplay> =
             Rc::new(WebDisplay::new(browser_window.clone()));
