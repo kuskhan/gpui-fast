@@ -871,6 +871,16 @@ impl ListState {
         self.0.borrow().last_layout_bounds.unwrap_or_default()
     }
 
+    /// Changes the distance laid out beyond the visible rows. A scrollbar
+    /// drag can set it to zero to skip non-visible rows while the thumb moves.
+    pub fn set_overdraw(&self, overdraw: Pixels) {
+        let mut state = self.0.borrow_mut();
+        if state.overdraw != overdraw {
+            crate::fast::dependencies::StateVersion::bump(&state.version);
+            state.overdraw = overdraw;
+        }
+    }
+
     /// Returns the scroll offset, content height and viewport height. Rows that
     /// still need measuring count at the average height of the measured rows.
     pub fn estimated_scroll_metrics(&self) -> (Pixels, Pixels, Pixels) {
@@ -2011,6 +2021,29 @@ mod test {
         Pixels, Render, Styled, TestAppContext, VisualTestContext, Window, canvas, div, list,
         point, px, size,
     };
+
+    #[gpui::test]
+    fn test_overdraw_can_change_between_draws(cx: &mut TestAppContext) {
+        struct Rows(ListState);
+        impl Render for Rows {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                list(self.0.clone(), |_, _, _| div().w_full().h(px(40.)).into_any()).size_full()
+            }
+        }
+
+        let cx = cx.add_empty_window();
+        let state = ListState::new(30, crate::ListAlignment::Top, px(0.));
+        let mut draw = || {
+            cx.draw(point(px(0.), px(0.)), size(px(100.), px(200.)), |_, cx| {
+                cx.new(|_| Rows(state.clone())).into_any_element()
+            });
+        };
+        draw();
+        assert!(state.bounds_for_item(6).is_none());
+        state.set_overdraw(px(100.));
+        draw();
+        assert!(state.bounds_for_item(6).is_some());
+    }
 
     #[gpui::test]
     fn test_estimated_drag_reaches_end_of_uneven_rows(cx: &mut TestAppContext) {
