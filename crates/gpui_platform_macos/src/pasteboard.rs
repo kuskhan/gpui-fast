@@ -162,7 +162,7 @@ impl Pasteboard {
                 }
             });
 
-        Some(ClipboardEntry::String(ClipboardString { text, metadata }))
+        Some(ClipboardEntry::String(ClipboardString { text, metadata, html: None }))
     }
 
     fn data_for_type(&self, kind: &NSString) -> Option<Vec<u8>> {
@@ -181,6 +181,13 @@ impl Pasteboard {
             [ClipboardEntry::Image(image)] => {
                 self.write_image(image);
             }
+            // Keep the image representation for paste targets that accept only pictures.
+            [ClipboardEntry::String(string), ClipboardEntry::Image(image)] |
+            [ClipboardEntry::Image(image), ClipboardEntry::String(string)] => {
+                self.write_plaintext(string);
+                let bytes = NSData::with_bytes(&image.bytes);
+                self.inner.setData_forType(Some(&bytes), UTType::from(image.format).inner());
+            }
             [ClipboardEntry::ExternalPaths(_)] => {}
             _ => {
                 // Agus NB: We're currently only writing string entries to the clipboard when we have more than one.
@@ -193,6 +200,7 @@ impl Pasteboard {
                 let mut combined = ClipboardString {
                     text: String::new(),
                     metadata: None,
+                    html: None,
                 };
 
                 for entry in item.entries {
@@ -229,6 +237,12 @@ impl Pasteboard {
                 let metadata_bytes = NSData::with_bytes(metadata.as_bytes());
                 self.inner
                     .setData_forType(Some(&metadata_bytes), &self.metadata_type);
+            }
+
+            if let Some(html) = string.html.as_ref() {
+                let html_bytes = NSData::with_bytes(html.as_bytes());
+                self.inner
+                    .setData_forType(Some(&html_bytes), &NSString::from_str("public.html"));
             }
         }
     }
@@ -356,6 +370,29 @@ mod tests {
         pasteboard.write(text.clone());
         add_image(&pasteboard, &Image::from_bytes(ImageFormat::Png, vec![]));
         assert_eq!(pasteboard.read(), Some(text));
+    }
+
+    #[test]
+    fn html_copy_keeps_plain_text_metadata_and_a_bitmap() {
+        let pasteboard = Pasteboard::unique();
+        let html = "<p><strong>Hello</strong></p>";
+        let text = ClipboardString::new("Hello".into()).with_json_metadata(vec![1, 2]);
+        let bitmap = ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, vec![1, 2, 3]));
+        for entries in [
+            vec![ClipboardEntry::String(text.clone().with_html(html.into()))],
+            vec![ClipboardEntry::String(text.clone().with_html(html.into())), bitmap.clone()],
+            vec![bitmap.clone(), ClipboardEntry::String(text.clone().with_html(html.into()))],
+        ] {
+            let has_bitmap = entries.len() == 2;
+            pasteboard.write(ClipboardItem { entries });
+            assert_eq!(
+                pasteboard.data_for_type(&NSString::from_str("public.html")).as_deref(),
+                Some(html.as_bytes()),
+            );
+            let mut expected = vec![ClipboardEntry::String(text.clone())];
+            if has_bitmap { expected.push(bitmap.clone()); }
+            assert_eq!(pasteboard.read(), Some(ClipboardItem { entries: expected }));
+        }
     }
 
     #[test]
