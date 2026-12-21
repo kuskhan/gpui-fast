@@ -152,6 +152,7 @@ struct AppleTextSystemState {
     sized_fonts: FxHashMap<(FontId, u32), CTFont>,
     cjk_fallbacks: crate::fast::cjk_fallbacks::CjkFallbacks,
     italics: crate::fast::synthetic_italic::Italics,
+    bold: crate::fast::synthetic_bold::Bold,
     fast_sized_fonts: crate::fast::text_system::SizedFonts,
     missing_glyph_sink: Option<Arc<dyn MissingGlyphSink>>,
 }
@@ -175,6 +176,7 @@ impl AppleTextSystem {
             sized_fonts: FxHashMap::default(),
             cjk_fallbacks: crate::fast::cjk_fallbacks::CjkFallbacks::default(),
             italics: crate::fast::synthetic_italic::Italics::default(),
+            bold: crate::fast::synthetic_bold::Bold::default(),
             fast_sized_fonts: crate::fast::text_system::SizedFonts::default(),
             missing_glyph_sink: None,
         }))
@@ -222,7 +224,7 @@ impl PlatformTextSystem for AppleTextSystem {
         }
         let state = self.0.read();
         let font = state.fonts.get(font_id.0)?;
-        let skew = crate::fast::synthetic_italic::skew(state.italics.contains(font_id));
+        let skew = crate::fast::synthetic_italic::skew(state.italics.contains(state.bold.face(font_id)));
         let mut sink = Sink(vec![], skew);
         if glyph_id.0 >= font.glyph_count() { return None; }
         font.outline(glyph_id.0, HintingOptions::None, &mut sink).ok()?;
@@ -302,8 +304,11 @@ impl PlatformTextSystem for AppleTextSystem {
             )?;
 
             let base = candidates[ix];
-            let font_id =
-                lock.fast_select_italic(base, crate::fast::synthetic_italic::requested(font.style));
+            let matched = FontWeight(candidate_properties[ix].weight.0);
+            let state = &mut *lock;
+            let face = state.fast_select_italic(base, crate::fast::synthetic_italic::requested(font.style));
+            let font_id = state.bold.select_request(&mut state.fonts, face, font.weight, matched, false);
+            state.record_variant_face(face);
             lock.font_selections.insert(font.clone(), font_id);
             Ok(font_id)
         }
@@ -523,11 +528,15 @@ impl AppleTextSystemState {
     /// base face's tables, so it gets the base's face info.
     fn fast_select_italic(&mut self, base: FontId, italic: bool) -> FontId {
         let font_id = self.italics.select(&mut self.fonts, base, italic);
+        self.record_variant_face(base);
+        font_id
+    }
+
+    fn record_variant_face(&mut self, base: FontId) {
         if self.face_info.len() < self.fonts.len() {
             let info = self.face_info[base.0].clone();
             self.face_info.push(info);
         }
-        font_id
     }
 
     fn fallback_font_class(&self, font_id: FontId) -> FallbackFontClass {
@@ -547,7 +556,7 @@ impl AppleTextSystemState {
         // The system face chooses its optical size at the point size used
         // here. Scaling bounds from the face's default size clips some glyphs.
         let sized = crate::fast::synthetic_italic::sized(
-            font, f32::from(params.font_size).into(), self.italics.contains(params.font_id),
+            font, f32::from(params.font_size).into(), self.italics.contains(self.bold.face(params.font_id)),
         );
         let rect = sized.get_bounding_rects_for_glyphs(kCTFontDefaultOrientation, &[glyph]);
         // The bitmap has a top-left origin, while CoreText measures y up.
@@ -555,6 +564,7 @@ impl AppleTextSystemState {
             Vector2F::new(rect.origin.x as f32, -(rect.origin.y + rect.size.height) as f32),
             Vector2F::new(rect.size.width as f32, rect.size.height as f32),
         );
+        let rect = self.bold.bounds(params.font_id, params.font_size.into(), rect);
         let bounds = bounds_from_rect_i((rect * params.scale_factor).round_out().to_i32());
 
         // Expand the bounds by 1 pixel on each side to give CG room for anti-aliasing.
@@ -636,10 +646,11 @@ impl AppleTextSystemState {
                 crate::fast::text_system::smooth_undilated(&cx, font_smoothing_allowed_by_user());
                 cx.set_gray_fill_color(0.0, 1.0);
             }
+            self.bold.set_drawing_mode(params.font_id, params.font_size.into(), &cx);
             crate::fast::synthetic_italic::sized(
                 &self.fonts[params.font_id.0],
                 f32::from(params.font_size).into(),
-                self.italics.contains(params.font_id),
+                self.italics.contains(self.bold.face(params.font_id)),
             )
             .draw_glyphs(
                 &[params.glyph_id.0 as CGGlyph],
@@ -680,6 +691,7 @@ impl AppleTextSystemState {
         // Construct the attributed string, converting UTF8 ranges to UTF16 ranges.
         let mut string = CFMutableAttributedString::new();
         let mut italic_ranges = Vec::new(); // crate::fast::synthetic_italic fallback runs
+        let mut weight_ranges = SmallVec::<[(_, FontWeight); 4]>::new();
         let cache_fallbacks = crate::fast::cjk_fallbacks::CjkFallbacks::eligible(text);
         let mut cjk_runs: SmallVec<[crate::fast::cjk_fallbacks::Run; 4]> = SmallVec::new();
         let mut max_ascent = 0.0f32;
@@ -701,14 +713,17 @@ impl AppleTextSystemState {
 
                 let length = text_run.encode_utf16().count() as CFIndex;
                 let utf16_end = utf16_start + length;
+                let face = self.bold.face(run.font_id);
+                let font = &self.fonts[face.0];
+                let italic = self.italics.contains(face);
                 crate::fast::synthetic_italic::record_range(
-                    &mut italic_ranges,
-                    utf16_start..utf16_start + length,
-                    &self.fonts[run.font_id.0],
-                    self.italics.contains(run.font_id),
+                    &mut italic_ranges, utf16_start..utf16_end, font, italic,
                 );
+                if length > 0 {
+                    let weight = self.bold.requested_weight(&self.fonts, run.font_id);
+                    weight_ranges.push((utf16_start..utf16_end, weight));
+                }
                 let cf_range = CFRange::init(utf16_start, length);
-                let font = &self.fonts[run.font_id.0];
 
                 let font_metrics = font.metrics();
                 let font_scale = f32::from(font_size) / font_metrics.units_per_em as f32;
@@ -720,16 +735,16 @@ impl AppleTextSystemState {
                 } else {
                     font_size
                 };
-                let sized = if self.italics.contains(run.font_id) {
+                let sized = if italic {
                     crate::fast::text_system::SizedFonts::get(
-                        &mut self.fast_sized_fonts, run.font_id, font, font_size, true,
+                        &mut self.fast_sized_fonts, face, font, font_size, true,
                     )
                 } else {
-                    self.sized_font(run.font_id, font_size)
+                    self.sized_font(face, font_size)
                 };
                 unsafe { string.set_attribute(cf_range, kCTFontAttributeName, &sized) };
-                if cache_fallbacks && !text_run.is_ascii() && length == text_run.encode_utf16().count() as isize {
-                    let range = crate::fast::cjk_fallbacks::Run::new(utf16_start..utf16_end, run.font_id, font_size, sized);
+                if cache_fallbacks && !text_run.is_ascii() {
+                    let range = crate::fast::cjk_fallbacks::Run::new(utf16_start..utf16_end, face, font_size, sized);
                     self.cjk_fallbacks.apply(text_run, &range, &mut string);
                     cjk_runs.push(range);
                 }
@@ -744,13 +759,14 @@ impl AppleTextSystemState {
             }
         }
         if let Some(first_run) = font_runs.first() {
+            let face = self.bold.face(first_run.font_id);
             let paragraph_style = self
                 .tab_paragraph_styles
-                .entry((first_run.font_id, font_size))
+                .entry((face, font_size))
                 .or_insert_with(|| {
                     let mut space = CFMutableAttributedString::new();
                     space.replace_str(&CFString::new(" "), CFRange::init(0, 0));
-                    let font = &self.fonts[first_run.font_id.0];
+                    let font = &self.fonts[face.0];
                     unsafe {
                         space.set_attribute(
                             CFRange::init(0, 1),
@@ -804,23 +820,24 @@ impl AppleTextSystemState {
                     .downcast::<CTFont>()
                     .unwrap()
             };
-            let fallback = run.string_indices().first().and_then(|first| {
+            let indices = run.string_indices();
+            let first = indices.first();
+            let fallback = first.and_then(|first| {
                 cjk_runs.iter().find(|run| run.range.contains(first) && run.fell_back_to(&font))
             });
             let postscript_name = font.get_string_by_name_key(CTFontNameSpecifier::PostScript);
             let is_last_resort = self.missing_glyph_sink.is_some()
                 && postscript_name.as_deref() == Some(LAST_RESORT_POSTSCRIPT_NAME);
             let base = self.id_for_native_font(&font, postscript_name);
-            let italic = run
-                .string_indices()
-                .first()
-                .is_some_and(|i| italic_ranges.iter().any(|r| r.contains(i)));
-            let synthesize = italic
-                && !run
-                    .glyphs()
-                    .iter()
-                    .any(|&glyph| self.is_color_glyph(base, GlyphId(glyph.into())));
-            let font_id = self.fast_select_italic(base, synthesize); // crate::fast::synthetic_italic
+            let colour = run.glyphs().iter().any(|&glyph| self.is_color_glyph(base, GlyphId(glyph.into())));
+            let italic = first.is_some_and(|i| italic_ranges.iter().any(|r| r.contains(i)));
+            let face = self.fast_select_italic(base, italic && !colour);
+            let weight = first.and_then(|i| weight_ranges.iter().find_map(|(range, weight)| range.contains(i).then_some(*weight)));
+            let font_id = match weight {
+                Some(weight) => self.bold.select_glyphs(&mut self.fonts, face, weight, colour),
+                None => face,
+            };
+            self.record_variant_face(face);
 
             let glyphs = match runs.last_mut() {
                 Some(run) if run.font_id == font_id => &mut run.glyphs,
@@ -842,7 +859,7 @@ impl AppleTextSystemState {
                 .glyphs()
                 .iter()
                 .zip(run.positions().iter())
-                .zip(run.string_indices().iter())
+                .zip(indices.iter())
             {
                 if glyph_id == INVALID_GLYPH {
                     continue;
@@ -856,7 +873,7 @@ impl AppleTextSystemState {
                 if is_last_resort || glyph_id == 0 {
                     missing_text_indices.push(ix_converter.utf8_ix);
                 }
-                if let Some(run) = fallback
+                if !is_last_resort && glyph_id != 0 && let Some(run) = fallback
                     && run.range.contains(&(glyph_utf16_ix as isize))
                     && let Some(character) = text[ix_converter.utf8_ix..].chars().next()
                 {
@@ -1136,6 +1153,67 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn synthetic_bold_grows_stock_cjk_faces_and_fallbacks_without_changing_advances() {
+        use gpui::{FontStyle, FontWeight, RenderGlyphParams, point};
+
+        const CJK: &str = "Arial Unicode MS";
+        let system = AppleTextSystem::new();
+        let shape = |name, weight, style, fallback, text: &str| {
+            let mut request = font(name);
+            request.weight = weight;
+            request.style = style;
+            request.fallbacks = fallback;
+            let font_id = system.font_id(&request).unwrap();
+            system.layout_line(text, px(36.), &[FontRun { font_id, len: text.len() }])
+        };
+        let raster = |line: &gpui::LineLayout| {
+            let run = &line.runs[0];
+            let params = RenderGlyphParams {
+                font_id: run.font_id, glyph_id: run.glyphs[0].id, font_size: line.font_size,
+                subpixel_variant: point(0, 0), scale_factor: 2., is_emoji: run.glyphs[0].is_emoji,
+                subpixel_rendering: false, dilation: 0,
+            };
+            let bounds = system.glyph_raster_bounds(&params).unwrap();
+            let (_, pixels) = system.rasterize_glyph(&params, bounds).unwrap();
+            (bounds, pixels.into_iter().map(u64::from).sum::<u64>())
+        };
+        for (family, fallback) in [
+            (CJK, None),
+            ("Helvetica", Some(FontFallbacks::from_fonts(vec![CJK.into()]))),
+        ] {
+            for style in [FontStyle::Normal, FontStyle::Italic] {
+                for text in ["한", "あ"] {
+                    let plain = shape(family, FontWeight::NORMAL, style, fallback.clone(), text);
+                    let bold = shape(family, FontWeight::BOLD, style, fallback.clone(), text);
+                    let (plain_run, bold_run) = (&plain.runs[0], &bold.runs[0]);
+                    assert_eq!(plain.width, bold.width, "{family} {style:?} {text}");
+                    assert_eq!(plain_run.glyphs[0].id, bold_run.glyphs[0].id);
+                    let state = system.0.read();
+                    assert_eq!(state.fonts[plain_run.font_id.0].family_name(), CJK);
+                    assert_eq!(state.bold.face(bold_run.font_id), plain_run.font_id);
+                    assert_eq!(state.italics.contains(plain_run.font_id), style == FontStyle::Italic);
+                    drop(state);
+                    let (plain_bounds, plain_ink) = raster(&plain);
+                    let (bold_bounds, bold_ink) = raster(&bold);
+                    assert!(bold_bounds.size.width > plain_bounds.size.width);
+                    assert!(bold_bounds.size.height > plain_bounds.size.height);
+                    assert!(bold_ink > plain_ink && plain_ink > 0);
+                }
+            }
+        }
+        for weight in [FontWeight::SEMIBOLD, FontWeight::BOLD] {
+            let real = shape(".AppleSystemUIFont", weight, FontStyle::Normal, None, "S");
+            let id = real.runs[0].font_id;
+            assert_eq!(system.0.read().bold.face(id), id);
+        }
+        let emoji = shape(CJK, FontWeight::BOLD, FontStyle::Italic, None, "😀");
+        let run = &emoji.runs[0];
+        assert!(run.glyphs[0].is_emoji);
+        assert_eq!(system.0.read().bold.face(run.font_id), run.font_id);
+    }
+
     #[test]
     fn glyph_outlines_use_font_units_and_the_synthetic_italic_shear() {
         use gpui::GlyphOutlineCmd::{Close, MoveTo};
@@ -1180,8 +1258,9 @@ mod tests {
         let monochrome_id = fonts.font_id(&font("Lilex")).unwrap();
         let color_id = fonts.font_id(&font("GpuiTestColor")).unwrap();
         let state = fonts.0.read();
-        assert!(!state.is_emoji(monochrome_id));
-        assert!(state.is_emoji(color_id));
+        assert!(!state.is_color_glyph(monochrome_id, state.glyph_for_char(monochrome_id, 'A').unwrap()));
+        assert!(state.is_color_glyph(color_id, state.glyph_for_char(color_id, 'A').unwrap()));
+        assert!(!state.is_color_glyph(color_id, state.glyph_for_char(color_id, 'm').unwrap()));
     }
 
     #[test]
@@ -1424,11 +1503,13 @@ mod tests {
         assert_eq!(glyphs(">>>", &[(lilex, 1), (lilex, 2)]), split);
 
         // Distinct font ids that resolve to the same font.
-        let zed_mono = fonts.font_id(&font(".ZedMono")).unwrap();
+        let mut with_fallback = font("Lilex");
+        with_fallback.fallbacks = Some(FontFallbacks::from_fonts(vec!["Helvetica".into()]));
+        let with_fallback = fonts.font_id(&with_fallback).unwrap();
         let mut no_fallbacks = font("Lilex");
         no_fallbacks.fallbacks = Some(FontFallbacks(Arc::new(Vec::new())));
         let no_fallbacks = fonts.font_id(&no_fallbacks).unwrap();
-        for other in [zed_mono, no_fallbacks] {
+        for other in [with_fallback, no_fallbacks] {
             assert_ne!(lilex, other);
             assert_eq!(
                 glyphs(">>>", &[(lilex, 1), (other, 1), (lilex, 1)]),
