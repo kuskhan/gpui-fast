@@ -305,6 +305,9 @@ pub struct Style {
     /// Roughly equivalent to the Tailwind `grid-cols-<number>`
     pub grid_cols: Option<GridTemplate>,
 
+    /// Explicit pixel widths for grid columns. Overrides `grid_cols` when set.
+    pub grid_col_widths: Option<std::sync::Arc<[f32]>>,
+
     /// The row span of this element
     /// Equivalent to the Tailwind `grid-rows-<number>`
     pub grid_rows: Option<GridTemplate>,
@@ -820,6 +823,7 @@ impl Default for Style {
             opacity: None,
             grid_rows: None,
             grid_cols: None,
+            grid_col_widths: None,
             grid_location: None,
 
             #[cfg(debug_assertions)]
