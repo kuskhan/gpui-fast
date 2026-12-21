@@ -205,6 +205,7 @@ pub struct Img {
     source: ImageSource,
     style: ImageStyle,
     image_cache: Option<AnyImageCache>,
+    load_visible_only: bool,
 }
 
 /// Create a new image element.
@@ -215,10 +216,14 @@ pub fn img(source: impl Into<ImageSource>) -> Img {
         source: source.into(),
         style: ImageStyle::default(),
         image_cache: None,
+        load_visible_only: false,
     }
 }
 
 impl Img {
+    /// Defers decoding an explicitly sized image until it intersects its paint clip.
+    pub fn load_visible_only(mut self) -> Self { self.load_visible_only = true; self }
+
     /// A list of all format extensions currently supported by this img element
     pub fn extensions() -> &'static [&'static str] {
         // This is the list in [image::ImageFormat::from_extension] + `svg`
@@ -318,13 +323,13 @@ impl Element for Img {
                 |mut style, window, cx| {
                     let mut replacement_id = None;
 
-                    match self.source.use_data(
-                        self.image_cache
-                            .clone()
-                            .or_else(|| window.image_cache_stack.last().cloned()),
-                        window,
-                        cx,
-                    ) {
+                    let cache = self.image_cache.clone().or_else(|| window.image_cache_stack.last().cloned());
+                    let defer = self.load_visible_only
+                        && !matches!(style.size.width, Length::Auto)
+                        && !matches!(style.size.height, Length::Auto);
+                    let data = if defer { self.source.peek_data(cache, window, cx) }
+                        else { self.source.use_data(cache, window, cx) };
+                    match data {
                         Some(Ok(data)) => {
                             let frame_count = data.frame_count();
                             let max_frame_index = frame_count.saturating_sub(1);
@@ -420,7 +425,7 @@ impl Element for Img {
                             }
                         }
                         None => {
-                            if let Some(state) = &mut state {
+                            if let Some(state) = &mut state && (!defer || self.style.loading.is_some()) {
                                 if let Some((started_loading, _)) = state.started_loading {
                                     if started_loading.elapsed() > LOADING_DELAY
                                         && let Some(loading) = self.style.loading.as_ref()
@@ -499,6 +504,7 @@ impl Element for Img {
             window,
             cx,
             |style, window, cx| {
+                if self.load_visible_only && bounds.intersect(&window.content_mask().bounds).is_empty() { return }
                 if let Some(Ok(data)) = source.use_data(
                     self.image_cache
                         .clone()
@@ -547,6 +553,16 @@ impl InteractiveElement for Img {
 impl StatefulInteractiveElement for Img {}
 
 impl ImageSource {
+    fn peek_data(&self, cache: Option<AnyImageCache>, window: &mut Window, cx: &mut App)
+        -> Option<Result<Arc<RenderImage>, ImageCacheError>>
+    {
+        match self {
+            ImageSource::Custom(_) => None,
+            ImageSource::Resource(resource) if let Some(cache) = cache => cache.peek(resource, cx),
+            _ => self.get_data(None, window, cx),
+        }
+    }
+
     pub(crate) fn use_data(
         &self,
         cache: Option<AnyImageCache>,
@@ -879,6 +895,25 @@ mod tests {
                 });
             },
         )
+    }
+
+    #[gpui::test]
+    fn visible_only_image_starts_loading_inside_its_clip(cx: &mut TestAppContext) {
+        let window = cx.add_empty_window();
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        for (left, expected) in [(80., 0), (10., 1)] {
+            let calls_in_loader = calls.clone();
+            let source = ImageSource::from(move |_: &mut Window, _: &mut App| {
+                calls_in_loader.set(calls_in_loader.get() + 1);
+                Some(Ok(test_image(1)))
+            });
+            window.draw(point(px(0.), px(0.)), size(px(100.), px(100.)), |_, _| {
+                div().size(px(50.)).relative().overflow_hidden().child(
+                    img(source).load_visible_only().absolute().left(px(left)).size(px(20.)),
+                )
+            });
+            assert_eq!(calls.get(), expected);
+        }
     }
 
     #[gpui::test]
