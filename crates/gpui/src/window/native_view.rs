@@ -407,7 +407,7 @@ mod tests {
     use super::*;
     use crate::{
         Context, Entity, FocusHandle, InputHandler, KeyBinding, Keystroke, Modifiers, MouseButton,
-        Render, ScaledPixels, TestAppContext, UTF16Selection, VisualTestContext, WindowHandle,
+        Render, RequestFrameOptions, ScaledPixels, TestAppContext, UTF16Selection, VisualTestContext, WindowHandle,
         canvas, point, prelude::*, px, rgb,
     };
     use std::ops::Range;
@@ -775,6 +775,43 @@ mod tests {
         assert_eq!(window.update(cx, |view, _, _| (view.unmark_count, view.cancel_count)).unwrap(), (1, 1));
     }
 
+    #[gpui::test]
+    fn focus_from_marked_text_callback_finishes_after_handler_returns(cx: &mut TestAppContext) {
+        let window = open_window(cx);
+        let platform = cx.test_window(window.into());
+        // The platform schedules the draw after the native callback returns.
+        cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
+        let frame = RequestFrameOptions { require_presentation: true, ..Default::default() };
+
+        for (completed, text) in ["한", "に"].into_iter().enumerate() {
+            window.update(cx, |view, window, cx| {
+                window.set_commit_composition_on_focus_change(true);
+                window.focus(&view.other_focus, cx);
+            }).unwrap();
+            platform.simulate_frame_request(frame);
+
+            // AppKit takes the handler out of the platform while it calls it.
+            let mut input = window.update(cx, |_, window, _| {
+                window.platform_window.take_input_handler().expect("focused input handler")
+            }).unwrap();
+            input.replace_and_mark_text_in_range(None, text, Some(1..1));
+            window.update(cx, |view, window, _| {
+                assert!(view.has_marked_text);
+                assert_eq!(view.unmark_count, completed);
+                window.platform_window.set_input_handler(input);
+            }).unwrap();
+
+            platform.simulate_frame_request(frame);
+            platform.simulate_frame_request(frame);
+            window.update(cx, |view, window, cx| {
+                assert!(view.native_view.focus_handle(cx).is_focused(window));
+                assert!(!view.has_marked_text);
+                assert_eq!(view.unmark_count, completed + 1);
+                assert_eq!(view.cancel_count, 0);
+            }).unwrap();
+        }
+    }
+
     actions!(native_view_tests, [Reserved, Ordinary]);
 
     struct TestView {
@@ -918,9 +955,13 @@ mod tests {
             _: Option<Range<usize>>,
             _: &str,
             _: Option<Range<usize>>,
-            _: &mut Window,
-            _: &mut App,
+            window: &mut Window,
+            cx: &mut App,
         ) {
+            self.view.update(cx, |view, cx| {
+                view.has_marked_text = true;
+                window.focus(&view.native_view.focus_handle(cx), cx);
+            });
         }
 
         fn unmark_text(&mut self, _: &mut Window, cx: &mut App) {
