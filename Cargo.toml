@@ -60,16 +60,16 @@ bytemuck = "1"
 bench_metrics = { path = "crates/bench_metrics", package = "gpui_bench_metrics" }
 collections = { path = "crates/collections", version = "0.1.0" }
 derive_refineable = { path = "crates/refineable/derive_refineable", package = "gpui_derive_refineable" }
-gpui = { path = "crates/gpui", default-features = false }
+gpui = { package = "gpui-fast", path = "crates/gpui", default-features = false }
 gpui_platform_apple = { path = "crates/gpui_platform_apple" }
 gpui_platform_ios = { path = "crates/gpui_platform_ios" }
 gpui_platform_linux = { path = "crates/gpui_platform_linux", default-features = false }
 gpui_platform_macos = { path = "crates/gpui_platform_macos", default-features = false }
 gpui_macros = { path = "crates/gpui_macros", package = "gpui-macros" }
-gpui_platform = { path = "crates/gpui_platform", default-features = false }
+gpui_platform = { package = "gpui-fast-platform", path = "crates/gpui_platform", default-features = false }
 gpui_shared_string = { path = "crates/gpui_shared_string" }
 gpui_util = { path = "crates/gpui_util" }
-gpui_platform_web = { path = "crates/gpui_platform_web", default-features = false }
+gpui_platform_web = { package = "gpui-fast-web", path = "crates/gpui_platform_web", default-features = false }
 gpui_renderer_wgpu = { path = "crates/gpui_renderer_wgpu" }
 gpui_renderer_d3d11 = { path = "crates/gpui_renderer_d3d11" }
 gpui_platform_windows = { path = "crates/gpui_platform_windows" }
