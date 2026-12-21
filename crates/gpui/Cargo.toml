@@ -1,6 +1,6 @@
 [package]
-name = "gpui"
-version.workspace = true
+name = "gpui-fast"
+version = "0.1.23"
 edition.workspace = true
 description = "Zed's GPU-accelerated UI framework"
 repository = "https://github.com/sunli829/gpui-fast"
@@ -57,6 +57,7 @@ hot-reload = [
 ]
 
 [lib]
+name = "gpui"
 path = "src/gpui.rs"
 
 [dependencies]
