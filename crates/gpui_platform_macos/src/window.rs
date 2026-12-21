@@ -1027,6 +1027,18 @@ pub(crate) struct MacWindow(
 );
 
 impl MacWindow {
+    fn present_in_transaction(&self, draw: impl FnOnce()) {
+        let was_enabled = {
+            let mut state = self.0.lock();
+            let enabled = state.renderer.presents_with_transaction();
+            crate::fast::composition::set_presents_with_transaction(&mut state, true);
+            enabled
+        };
+        // The normal draw path acquires the window lock itself.
+        draw();
+        crate::fast::composition::set_presents_with_transaction(&mut self.0.lock(), was_enabled);
+    }
+
     pub(crate) fn open(
         handle: AnyWindowHandle,
         WindowParams {
@@ -2344,6 +2356,14 @@ impl PlatformWindow for MacWindow {
 
     fn draw_composed(&self, scene: gpui::ComposedScene<'_>) {
         crate::fast::composition::draw_composed(&self.0, scene)
+    }
+
+    fn draw_in_transaction(&self, scene: &gpui::Scene) {
+        self.present_in_transaction(|| self.draw(scene));
+    }
+
+    fn draw_composed_in_transaction(&self, scene: gpui::ComposedScene<'_>) {
+        self.present_in_transaction(|| self.draw_composed(scene));
     }
 
     fn enable_window_composition(&self) -> anyhow::Result<()> {
