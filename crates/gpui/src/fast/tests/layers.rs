@@ -3729,6 +3729,7 @@ mod input {
                     .w(px(100.))
                     .h(px(ROW_HEIGHT))
                     .bg(rgb(0x100000 + index as u32 * 0x10))
+                    .cursor_pointer()
                     .on_click(move |_, _, _| clicks.borrow_mut().push(index))
                     .on_drag(DraggedRow, |_, _, _, cx| cx.new(|_| super::EmptyView))
                     .on_drag_move::<DraggedRow>(move |event, _, _| {
@@ -3939,6 +3940,8 @@ mod input {
             })
         });
         assert!(row_6, "the row's hitbox is carried, moved by the scroll");
+        assert_eq!(with_window(cx, window, |window, _| window.cursor_style_at(point(px(20.), px(50.)))),
+            Some(crate::CursorStyle::PointingHand));
         click(cx, window, point(px(20.), px(50.)));
         assert_eq!(clicks(cx, handle), vec![6]);
     }
