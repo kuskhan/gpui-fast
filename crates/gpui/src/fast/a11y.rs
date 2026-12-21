@@ -648,7 +648,7 @@ pub(crate) fn debug_tree_json(window: &Window) -> Option<String> {
         .fast
         .recording
         .then(|| window.rendered_frame.tab_stops.tab_stop_count());
-    window.a11y.debug.to_json(tab_stop_count)
+    window.a11y.debug.to_json(tab_stop_count, &window.a11y.node_bounds)
 }
 
 /// When a frame's tree was captured for the debug dump. A frame is captured on
