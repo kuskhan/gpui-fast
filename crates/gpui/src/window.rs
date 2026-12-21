@@ -28,6 +28,7 @@ use crate::{
     prelude::*, px, rems, size, transparent_black,
 };
 
+use crate::ComposingShortcutOutcome;
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
 use crate::interactive::TouchEvent;
 use anyhow::{Context as _, Result, anyhow};
@@ -2649,7 +2650,7 @@ impl Window {
             Box::new(move |event| {
                 handle
                     .update(&mut cx, |_, window, cx| window.dispatch_composing_shortcut(event, cx))
-                    .unwrap_or(false)
+                    .unwrap_or_default()
             })
         });
         platform_window.on_hit_test_window_control({
@@ -7262,11 +7263,11 @@ impl Window {
         self.reset_cursor_style(cx);
     }
 
-    fn dispatch_composing_shortcut(&mut self, event: KeyDownEvent, cx: &mut App) -> bool {
+    fn dispatch_composing_shortcut(&mut self, event: KeyDownEvent, cx: &mut App) -> ComposingShortcutOutcome {
         if self.invalidator.is_dirty() {
             self.draw(cx).clear(cx);
         }
-        let Some(focus) = self.focus else { return false };
+        let Some(focus) = self.focus else { return ComposingShortcutOutcome::Unmatched };
         let node = self.focus_node_id_in_rendered_frame(Some(focus));
         let tree = &self.rendered_frame.dispatch_tree;
         let mut keys: SmallVec<[Keystroke; 1]> =
@@ -7274,10 +7275,10 @@ impl Window {
         keys.push(event.keystroke.clone());
         let (bindings, pending, _) = tree.bindings_for_input(&keys, &tree.dispatch_path(node));
         if pending || !bindings.iter().any(|binding| self.is_action_available_on_node(&*binding.action, node, cx)) {
-            return false;
+            return ComposingShortcutOutcome::Unmatched;
         }
 
-        let Some(mut input) = self.platform_window.take_input_handler() else { return false };
+        let Some(mut input) = self.platform_window.take_input_handler() else { return ComposingShortcutOutcome::Unmatched };
         let committed = input.focus_id() == Some(focus)
             && input.finish_composition_during_update(crate::CompositionEnd::Commit, self, cx);
         if committed {
@@ -7287,10 +7288,17 @@ impl Window {
             self.refresh();
         }
         self.platform_window.set_input_handler(input);
-        if committed && self.focus == Some(focus) {
-            self.dispatch_event(PlatformInput::KeyDown(event), cx);
+        if !committed {
+            return ComposingShortcutOutcome::Unmatched;
         }
-        committed
+        if self.focus == Some(focus) {
+            let result = self.dispatch_event(PlatformInput::KeyDown(event), cx);
+            // Native text input must still target the editor that held the mark.
+            if result.propagate && !result.default_prevented && self.focus == Some(focus) {
+                return ComposingShortcutOutcome::ForwardToInputMethod;
+            }
+        }
+        ComposingShortcutOutcome::Consumed
     }
 
     // If modifiers are not excessive (e.g. AltGr), and the input handler is accepting text input,
