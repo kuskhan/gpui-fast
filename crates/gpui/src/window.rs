@@ -1193,16 +1193,16 @@ impl Frame {
     }
 
     pub(crate) fn cursor_style(&self, window: &Window) -> Option<CursorStyle> {
+        self.cursor_matching(|id| id.is_hovered_ignoring_last_input(window))
+    }
+
+    fn cursor_matching(&self, is_hovered: impl Fn(HitboxId) -> bool) -> Option<CursorStyle> {
         self.cursor_styles
             .iter()
             .rev()
             .fold_while(None, |style, request| match request.hitbox_id {
                 None => Done(Some(request.style)),
-                Some(hitbox_id) => Continue(style.or_else(|| {
-                    hitbox_id
-                        .is_hovered_ignoring_last_input(window)
-                        .then_some(request.style)
-                })),
+                Some(id) => Continue(style.or_else(|| is_hovered(id).then_some(request.style))),
             })
             .into_inner()
     }
@@ -5083,6 +5083,15 @@ impl Window {
             hitbox_id: Some(hitbox.id),
             style,
         });
+    }
+
+    /// The cursor the last drawn frame requests at `position`, or `None` for
+    /// the default cursor. This probes the geometry without moving the pointer
+    /// or applying its current capture state.
+    pub fn cursor_style_at(&self, position: Point<Pixels>) -> Option<CursorStyle> {
+        let frame = &self.rendered_frame;
+        let hits = frame.hit_test(position);
+        frame.cursor_matching(|id| hits.ids.iter().take(hits.hover_hitbox_count).any(|hit| *hit == id))
     }
 
     /// Updates the cursor style for the entire window at the platform level. A cursor
