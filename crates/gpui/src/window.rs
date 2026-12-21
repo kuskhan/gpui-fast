@@ -3614,14 +3614,26 @@ impl Window {
         self.platform_window.insets()
     }
 
-    /// Renders the current frame's scene to a texture and returns the pixel data as an RGBA image.
-    /// This does not present the frame to screen - useful for visual testing where we want
-    /// to capture what would be rendered without displaying it or requiring the window to be visible.
-    #[cfg(any(test, feature = "test-support"))]
+    /// Renders the last GPUI frame and its scroll tiles to an RGBA image,
+    /// without presenting. The platform compositor draws native views separately.
     pub fn render_to_image(&self) -> anyhow::Result<image::RgbaImage> {
-        self.platform_window
-            .render_to_image(&self.rendered_frame.scene)
+        let ordered = crate::fast::composition::offscreen_scene(self)?;
+        self.platform_window.render_to_image(ordered.as_ref().unwrap_or(&self.rendered_frame.scene))
     }
+
+    /// Runs the next-frame callbacks and captures a fresh frame without presenting.
+    /// This can capture a window whose platform frame source is paused.
+    pub fn render_offscreen(&mut self, cx: &mut App) -> anyhow::Result<image::RgbaImage> {
+        for callback in self.next_frame_callbacks.take() { callback(self, cx); }
+        let arena = self.draw(cx);
+        self.advance_scene_animations(cx);
+        let captured = self.render_to_image();
+        arena.clear(cx);
+        captured
+    }
+
+    /// Whether the window has an invalidation waiting to be drawn.
+    pub fn needs_draw(&self) -> bool { self.invalidator.is_dirty() }
 
     /// Borrows the most recently rendered frame's scene, so benchmarks can validate their
     /// output and report batch counts without cloning it.
@@ -10298,6 +10310,24 @@ mod tests {
         cx.simulate_window_resize(handle, resized_size);
         cx.run_until_parked();
         assert_eq!(window_state(cx), (false, resized_size, resized_size));
+    }
+
+    #[gpui::test]
+    fn offscreen_capture_delivers_pending_frame_callbacks_once(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| EmptyView);
+        let callbacks = Rc::new(Cell::new(0));
+        cx.update_window(window.into(), |_, window, cx| {
+            let count = callbacks.clone();
+            window.on_next_frame(move |_, _| count.set(count.get() + 1));
+            window.refresh();
+            assert!(window.needs_draw());
+            // The test platform may lack a pixel renderer. Frame preparation
+            // and arena cleanup still run when capture itself returns an error.
+            let _ = window.render_offscreen(cx);
+            assert_eq!(callbacks.get(), 1);
+            let _ = window.render_offscreen(cx);
+            assert_eq!(callbacks.get(), 1);
+        }).unwrap();
     }
 
     /// Platforms that stop requesting frames for idle windows (currently web)
