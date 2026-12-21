@@ -1257,7 +1257,7 @@ fn pass_input_to_gpui(window_state: &Rc<Mutex<MacWindowState>>, input: PlatformI
     let Some(mut callback) = window_state.lock().event_callback.take() else {
         return false;
     };
-    let handled = !callback(input).propagate;
+    let handled = !crate::fast::guarded::input(&mut callback, input).propagate;
     window_state.lock().event_callback = Some(callback);
     handled
 }
@@ -1268,7 +1268,7 @@ fn gpui_keeps_press(window_state: &Rc<Mutex<MacWindowState>>, mouse_down: Platfo
     let Some(mut callback) = window_state.lock().event_callback.take() else {
         return false;
     };
-    let result = callback(mouse_down);
+    let result = crate::fast::guarded::input(&mut callback, mouse_down);
     window_state.lock().event_callback = Some(callback);
     !result.propagate || result.default_prevented
 }
@@ -1445,7 +1445,7 @@ extern "C" fn become_first_responder(this: &AnyObject, _: Sel) -> Bool {
                 lock.previous_modifiers_changed_event = Some(event.clone());
                 if let Some(mut callback) = lock.event_callback.take() {
                     drop(lock);
-                    callback(event);
+                    crate::fast::guarded::input(&mut callback, event);
                     window_state.lock().event_callback = Some(callback);
                 }
             })

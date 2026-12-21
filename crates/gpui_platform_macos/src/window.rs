@@ -2885,7 +2885,7 @@ thread_local! {
 /// Must be called on the AppKit main thread.
 pub(crate) unsafe fn native_cursor(style: CursorStyle) -> *mut AnyObject {
     // SAFETY: Each selector is an `NSCursor` class method returning a cursor.
-    unsafe {
+    let cursor: *mut AnyObject = unsafe {
         match style {
             CursorStyle::Arrow => msg_send![class!(NSCursor), arrowCursor],
             CursorStyle::IBeam => msg_send![class!(NSCursor), IBeamCursor],
@@ -2904,12 +2904,14 @@ pub(crate) unsafe fn native_cursor(style: CursorStyle) -> *mut AnyObject {
 
             // Undocumented, private class methods:
             // https://stackoverflow.com/questions/27242353/cocoa-predefined-resize-mouse-cursor
-            CursorStyle::ResizeUpLeftDownRight => {
-                msg_send![class!(NSCursor), _windowResizeNorthWestSouthEastCursor]
-            }
-            CursorStyle::ResizeUpRightDownLeft => {
-                msg_send![class!(NSCursor), _windowResizeNorthEastSouthWestCursor]
-            }
+            CursorStyle::ResizeUpLeftDownRight => crate::fast::cursors::diagonal(
+                crate::fast::cursors::TOP_LEFT,
+                sel!(_windowResizeNorthWestSouthEastCursor),
+            ),
+            CursorStyle::ResizeUpRightDownLeft => crate::fast::cursors::diagonal(
+                crate::fast::cursors::TOP_RIGHT,
+                sel!(_windowResizeNorthEastSouthWestCursor),
+            ),
 
             CursorStyle::IBeamCursorForVerticalLayout => {
                 msg_send![class!(NSCursor), IBeamCursorForVerticalLayout]
@@ -2922,10 +2924,16 @@ pub(crate) unsafe fn native_cursor(style: CursorStyle) -> *mut AnyObject {
             CursorStyle::ContextualMenu => msg_send![class!(NSCursor), contextualMenuCursor],
             CursorStyle::None => INVISIBLE_CURSOR.with(|cursor| Retained::as_ptr(cursor).cast_mut().cast()),
         }
-    }
+    };
+    // SAFETY: called on the main thread, as this function is.
+    unsafe { crate::fast::cursors::or_arrow(cursor) }
 }
 
 extern "C" fn reset_cursor_rects(this: &AnyObject, _: Sel) {
+    crate::fast::guarded::guarded("resetCursorRects", || (), || reset_cursor_rects_in(this))
+}
+
+fn reset_cursor_rects_in(this: &AnyObject) {
     // SAFETY: AppKit invokes cursor-rect updates on the main thread for GPUIView instances,
     // whose WINDOW_STATE_IVAR is initialized when the view is created. The cursor registered
     // below is a valid NSCursor.
@@ -3058,7 +3066,7 @@ extern "C" fn handle_key_event(
     let run_callback = |event: PlatformInput| -> Bool {
         let mut callback = window_state.as_ref().lock().event_callback.take();
         let handled: Bool = if let Some(callback) = callback.as_mut() {
-            (!callback(event).propagate).to_objc()
+            (!crate::fast::guarded::input(callback, event).propagate).to_objc()
         } else {
             Bool::NO
         };
@@ -3369,7 +3377,7 @@ pub(crate) extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_even
 
         if let Some(mut callback) = lock.event_callback.take() {
             drop(lock);
-            let result = callback(event);
+            let result = crate::fast::guarded::input(&mut callback, event);
             crate::fast::composition::complete_event(&window_state, native_event, callback, result);
         }
     }
@@ -3658,7 +3666,7 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
                 crate::fast::composition::set_presents_with_transaction(&mut lock, true);
                 lock.stop_display_link();
                 drop(lock);
-                callback(RequestFrameOptions {
+                crate::fast::guarded::frame(&mut callback, RequestFrameOptions {
                     signal_at,
                     signal_source: FrameRequestSource::NativeCallback,
                     ..Default::default()
@@ -3791,7 +3799,7 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
         crate::fast::composition::set_presents_with_transaction(&mut lock, true);
         lock.stop_display_link();
         drop(lock);
-        callback(RequestFrameOptions {
+        crate::fast::guarded::frame(&mut callback, RequestFrameOptions {
             signal_at,
             signal_source: FrameRequestSource::NativeCallback,
             ..Default::default()
@@ -3823,7 +3831,7 @@ extern "C" fn step(view: *mut c_void) {
         );
         crate::fast::composition::present_for_native_views(&mut lock);
         drop(lock);
-        callback(RequestFrameOptions {
+        crate::fast::guarded::frame(&mut callback, RequestFrameOptions {
             signal_at,
             signal_source,
             ..Default::default()
@@ -3847,7 +3855,7 @@ fn display_link_frame(window_state: &Rc<Mutex<MacWindowState>>) {
     let fast_require_presentation = crate::fast::missed_present::require_presentation(&lock);
     drop(lock);
     frames.begin_frame();
-    callback(RequestFrameOptions {
+    crate::fast::guarded::frame(&mut callback, RequestFrameOptions {
         signal_at,
         signal_source: FrameRequestSource::NativeCallback,
         require_presentation: fast_require_presentation,
@@ -3877,7 +3885,7 @@ fn draw_after_input(this: &AnyObject) {
     };
     drop(lock);
     view_link.clear_pending_wake();
-    callback(RequestFrameOptions {
+    crate::fast::guarded::frame(&mut callback, RequestFrameOptions {
         signal_at,
         signal_source: FrameRequestSource::LocalSchedule,
         ..Default::default()
@@ -4048,7 +4056,7 @@ extern "C" fn do_command_by_selector(this: &AnyObject, _: Sel, _: Sel) {
     drop(lock);
 
     if let Some((keystroke, callback)) = keystroke.zip(event_callback.as_mut()) {
-        let handled = (callback)(PlatformInput::KeyDown(KeyDownEvent {
+        let handled = crate::fast::guarded::input(callback, PlatformInput::KeyDown(KeyDownEvent {
             keystroke,
             is_held: false,
             prefer_character_input: false,
@@ -4278,7 +4286,7 @@ async fn synthetic_drag(
         }
         if let Some(mut callback) = lock.event_callback.take() {
             drop(lock);
-            callback(PlatformInput::MouseMove(event.clone()));
+            crate::fast::guarded::input(&mut callback, PlatformInput::MouseMove(event.clone()));
             window_state.lock().event_callback = Some(callback);
         }
     }
@@ -4299,7 +4307,7 @@ fn send_file_drop_event(
     let mut lock = window_state.lock();
     if let Some(mut callback) = lock.event_callback.take() {
         drop(lock);
-        callback(PlatformInput::FileDrop(file_drop_event));
+        crate::fast::guarded::input(&mut callback, PlatformInput::FileDrop(file_drop_event));
         let mut lock = window_state.lock();
         lock.event_callback = Some(callback);
         if let Some(external_files_dragged) = external_files_dragged {
