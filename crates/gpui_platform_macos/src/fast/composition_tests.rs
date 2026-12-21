@@ -75,6 +75,59 @@ fn whole_scene_with_empty_layers_matches_balanced_replay(cx: &mut TestAppContext
 }
 
 #[test]
+fn offscreen_capture_rasterises_scrolled_tiles() -> anyhow::Result<()> {
+    use gpui::{
+        HeadlessAppContext, InteractiveElement as _, NoopTextSystem, PlatformInput, ScrollDelta,
+        ScrollEvent, ScrollHandle, StatefulInteractiveElement as _, TouchPhase, green, red, white,
+    };
+    use std::sync::Arc;
+
+    struct ScrollPage(ScrollHandle);
+    impl Render for ScrollPage {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().bg(white()).child(
+                div().id("offscreen-scroll").size(px(96.)).overflow_y_scroll().track_scroll(&self.0)
+                    .children((0..24).map(|row| {
+                        div().h(px(20.)).bg(if row % 2 == 0 { red() } else { green() })
+                    })),
+            )
+        }
+    }
+
+    let mut cx = HeadlessAppContext::with_platform(Arc::new(NoopTextSystem), Arc::new(()), || {
+        Ok(Some(Box::new(MetalHeadlessRenderer::new()?)))
+    });
+    let scroll = ScrollHandle::new();
+    let window = cx.open_window(size(px(96.), px(96.)), |_, cx| cx.new(|_| ScrollPage(scroll.clone())))?;
+    cx.simulate_window_scale_factor_change(window.into(), 1.0);
+    let capture = |cx: &mut HeadlessAppContext| {
+        cx.update_window(window.into(), |_, window, cx| window.render_offscreen(cx))?
+    };
+    assert_eq!(capture(&mut cx)?.get_pixel(60, 10).0, [255, 0, 0, 255]);
+
+    let scroll_and_capture = |cx: &mut HeadlessAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.dispatch_event(PlatformInput::Scroll(ScrollEvent {
+                position: point(px(60.), px(10.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-20.))),
+                touch_phase: TouchPhase::Moved,
+                ..Default::default()
+            }), cx);
+            window.render_offscreen(cx)
+        })?
+    };
+    scroll_and_capture(&mut cx)?;
+    scroll_and_capture(&mut cx)?;
+    let after = scroll_and_capture(&mut cx)?;
+    assert_eq!(scroll.offset().y, px(-60.));
+    assert_eq!(after.get_pixel(60, 10).0, [0, 128, 0, 255]);
+    cx.update_window(window.into(), |_, window, _| {
+        assert!(!window.painted_scene().layers.frames.is_empty(), "capture used scroll tiles");
+    })?;
+    Ok(())
+}
+
+#[test]
 fn partial_or_split_layers_require_replay_even_when_primitives_match() {
     let mut scene = Scene::default();
     let bounds = Bounds::new(
