@@ -3108,6 +3108,9 @@ pub struct PathPromptOptions {
     pub multiple: bool,
     /// The prompt to show to a user when selecting a path
     pub prompt: Option<SharedString>,
+    /// quiet.md: file extensions (without the dot) the prompt lets the user
+    /// pick; `None` allows any file. Only honoured on macOS.
+    pub extensions: Option<Vec<SharedString>>,
 }
 
 /// What kind of prompt styling to show
