@@ -6,7 +6,6 @@ use core_text::{
 };
 use font_kit::{font::Font, properties::Style};
 use gpui::{FontId, FontStyle};
-use pathfinder_geometry::transform2d::Transform2F;
 use std::collections::{HashMap, HashSet};
 
 unsafe extern "C" {
@@ -58,14 +57,6 @@ pub(crate) fn sized(font: &Font, size: f64, italic: bool) -> CTFont {
             &matrix,
             std::ptr::null(),
         ))
-    }
-}
-
-pub(crate) fn raster_transform(scale: f32, italic: bool) -> Transform2F {
-    if italic {
-        Transform2F::row_major(scale, -scale * 12_f32.to_radians().tan(), 0., scale, 0., 0.)
-    } else {
-        Transform2F::from_scale(scale)
     }
 }
 
