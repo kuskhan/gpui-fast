@@ -73,6 +73,7 @@ pub(crate) struct StateInner {
     pub(crate) measuring_behavior: ListMeasuringBehavior,
     item_measurement_ready: Option<Box<dyn Fn(usize, &App) -> bool>>,
     pub(crate) follow_state: FollowState,
+    kept_item: Option<(usize, f32, Pixels)>,
     pub(crate) version: crate::fast::dependencies::StateVersion,
     pub(crate) fast_measure: crate::fast::list_measure::DeferredMeasure,
 }
@@ -329,6 +330,7 @@ impl ListState {
             measuring_behavior: ListMeasuringBehavior::default(),
             item_measurement_ready: None,
             follow_state: FollowState::default(),
+            kept_item: None,
             version: crate::fast::dependencies::StateVersion::default(),
             fast_measure: crate::fast::list_measure::DeferredMeasure::default(),
         })))
@@ -402,6 +404,7 @@ impl ListState {
         state.measuring_behavior.reset();
         state.set_scroll_anchor(None, crate::fast::layers::lists::Scroll::Jump);
         state.scrollbar_drag_start_height = None;
+        state.kept_item = None;
         state.items = Self::unmeasured_items(count, size_hint);
     }
 
@@ -681,6 +684,15 @@ impl ListState {
             self.0.borrow().follow_state,
             FollowState::Tail { is_following: true }
         )
+    }
+
+    /// Put a fraction of this item's height at `y` below the viewport top at
+    /// the next layout. Measure the affected rows first so a font-size change
+    /// can move the scroll offset in the same frame as the new row heights.
+    pub fn keep_at(&self, index: usize, fraction: f32, y: Pixels) {
+        let mut state = self.0.borrow_mut();
+        state.kept_item = Some((index, fraction, y));
+        crate::fast::dependencies::StateVersion::bump(&state.version);
     }
 
     /// Scroll the list to the given offset
@@ -1214,10 +1226,6 @@ impl StateInner {
             self.set_scroll_anchor(Some(scroll_top), crate::fast::layers::lists::Scroll::Jump);
         }
 
-        let preserve_anchor = scroll_top.item_ix < self.items.summary().count;
-        if !preserve_anchor {
-            self.follow_state.start_following();
-        }
         let mut provisional = false;
         let mut rendered_focused_item = false;
 
@@ -1228,6 +1236,34 @@ impl StateInner {
             AvailableSpace::MinContent,
         );
 
+        if let Some((index, fraction, y)) = self.kept_item.take()
+            && index < old_items.summary().count
+        {
+            let mut height = |index, window: &mut Window, cx: &mut App| {
+                let mut row = render_item(index, window, cx);
+                crate::fast::layout_key::layout_as_list_item(&mut row, index, available_item_space, window, cx).height
+            };
+            let room = y - height(index, window, cx) * fraction - padding.top;
+            let mut first = index;
+            let mut above = px(0.);
+            while above < room && first > 0 {
+                first -= 1;
+                above += height(first, window, cx);
+            }
+            scroll_top = ListOffset { item_ix: first, offset_in_item: (above - room).max(px(0.)) };
+            self.follow_state.stop_following();
+            // This offset was measured at the new size. Applying a pending
+            // remeasure adjustment again would move the anchor a second time.
+            if let Some(anchor) = self.scroll_anchor.as_mut() {
+                anchor.pending = None;
+            }
+            self.set_scroll_anchor(Some(scroll_top), crate::fast::layers::lists::Scroll::Jump);
+        }
+
+        let preserve_anchor = scroll_top.item_ix < old_items.summary().count;
+        if !preserve_anchor {
+            self.follow_state.start_following();
+        }
         let mut cursor = old_items.cursor::<Count>(());
 
         // Render items after the scroll top, including those in the trailing overdraw
@@ -2021,6 +2057,34 @@ mod test {
         Pixels, Render, Styled, TestAppContext, VisualTestContext, Window, canvas, div, list,
         point, px, size,
     };
+
+    #[gpui::test]
+    fn test_keep_at_measures_changed_rows_before_paint(cx: &mut TestAppContext) {
+        struct Rows(ListState, Rc<Cell<Pixels>>);
+        impl Render for Rows {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let height = self.1.get();
+                list(self.0.clone(), move |_, _, _| div().w_full().h(height).into_any()).size_full()
+            }
+        }
+
+        let cx = cx.add_empty_window();
+        let state = ListState::new(40, crate::ListAlignment::Top, px(0.));
+        let height = Rc::new(Cell::new(px(20.)));
+        state.scroll_to(ListOffset { item_ix: 10, offset_in_item: px(0.) });
+        let mut draw = || {
+            cx.draw(point(px(0.), px(0.)), size(px(100.), px(200.)), |_, cx| {
+                cx.new(|_| Rows(state.clone(), height.clone())).into_any_element()
+            });
+        };
+        draw();
+        let y = state.bounds_for_item(13).unwrap().center().y;
+        height.set(px(40.));
+        state.remeasure();
+        state.keep_at(13, 0.5, y);
+        draw();
+        assert_eq!(state.bounds_for_item(13).unwrap().center().y, y);
+    }
 
     #[gpui::test]
     fn test_overdraw_can_change_between_draws(cx: &mut TestAppContext) {
