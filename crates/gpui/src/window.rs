@@ -1554,6 +1554,17 @@ impl WindowGlyphCache {
     }
 }
 
+/// Whether a window draw is about to start or has finished.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowDrawPhase {
+    /// Before invalidation and layout.
+    Before,
+    /// After the rendered frame has been committed.
+    After,
+}
+
+type DrawObserver = Box<dyn FnMut(WindowDrawPhase, &mut Window, &mut App)>;
+
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
@@ -1612,6 +1623,7 @@ pub struct Window {
     pub(crate) next_tooltip_id: TooltipId,
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
     pub(crate) next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
+    draw_observer: Option<DrawObserver>,
     pub(crate) dirty_views: FxHashSet<EntityId>,
     focus_listeners: SingleSubscriberSet<AnyWindowFocusListener>,
     pub(crate) focus_lost_listeners: SingleSubscriberSet<AnyObserver>,
@@ -2828,6 +2840,7 @@ impl Window {
             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame_callbacks,
+            draw_observer: None,
             next_hitbox_id: HitboxId(0),
             native_views: Vec::new(),
             next_native_view_id: 0,
@@ -4311,10 +4324,23 @@ impl Window {
         self.capslock
     }
 
+    /// Observe draws without requesting frames or rebuilding an element.
+    /// Installing an observer replaces the previous one for this window.
+    pub fn set_draw_observer(
+        &mut self,
+        observer: impl FnMut(WindowDrawPhase, &mut Window, &mut App) + 'static,
+    ) {
+        self.draw_observer = Some(Box::new(observer));
+    }
+
     /// Produces a new frame and assigns it to `rendered_frame`. To actually show
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
+        let mut draw_observer = self.draw_observer.take();
+        if let Some(observer) = draw_observer.as_mut() {
+            observer(WindowDrawPhase::Before, self, cx);
+        }
         // Drain every draw in profiler builds so a previous frame's
         // first-invalidation timestamp can't be attributed to this one.
         #[cfg(feature = "profiler")]
@@ -4499,6 +4525,13 @@ impl Window {
                 .window_profiler
                 .end_draw(frame_dirty.dirty_at, frame_dirty.invalidations);
             self.debug_frame_overlay.record_frame(draw_duration);
+        }
+
+        if let Some(mut observer) = draw_observer {
+            observer(WindowDrawPhase::After, self, cx);
+            if self.draw_observer.is_none() {
+                self.draw_observer = Some(observer);
+            }
         }
 
         // Exit the scope to obtain the arena-clear token this draw owes; the
@@ -10502,6 +10535,43 @@ mod tests {
     /// must never strand them: either the frame runs them, or (when the
     /// inactive-window frame-rate throttle defers the frame) the waker fires
     /// so another request is delivered.
+    #[gpui::test]
+    fn observes_each_draw_with_a_retained_view(cx: &mut TestAppContext) {
+        use crate::WindowDrawPhase::{After, Before};
+
+        struct Child(Rc<Cell<usize>>);
+        impl Render for Child {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.0.set(self.0.get() + 1);
+                div().size_full()
+            }
+        }
+
+        struct Root(Entity<Child>);
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone().cached(crate::StyleRefinement::default().size_full()))
+            }
+        }
+
+        let renders = Rc::new(Cell::new(0));
+        let window = cx.add_window(|window, cx| {
+            window.set_view_retention(true);
+            Root(cx.new(|_| Child(renders.clone())))
+        });
+        let phases = Rc::new(RefCell::new(Vec::new()));
+        window.update(cx, |_, window, cx| {
+            let observed = phases.clone();
+            window.set_draw_observer(move |phase, _, _| observed.borrow_mut().push(phase));
+            window.draw(cx).clear(cx);
+            let before_reuse = renders.get();
+            assert!(before_reuse > 0);
+            window.draw(cx).clear(cx);
+            assert_eq!(renders.get(), before_reuse, "a clean child reuses its paint");
+        }).unwrap();
+        assert_eq!(&*phases.borrow(), &[Before, After, Before, After]);
+    }
+
     #[gpui::test]
     fn test_pending_next_frame_callbacks_are_not_stranded(cx: &mut TestAppContext) {
         let window = cx.add_window(|_, _| EmptyView);
