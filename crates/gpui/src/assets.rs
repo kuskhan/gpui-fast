@@ -46,6 +46,7 @@ pub struct RenderImage {
     /// The scale factor of this image on render.
     pub(crate) scale_factor: f32,
     data: SmallVec<[Frame; 1]>,
+    hollow: Option<Size<DevicePixels>>,
 }
 
 impl PartialEq for RenderImage {
@@ -54,6 +55,7 @@ impl PartialEq for RenderImage {
             id,
             scale_factor: _,
             data: _,
+            hollow: _,
         } = self;
         *id == other.id
     }
@@ -70,7 +72,28 @@ impl RenderImage {
             id: ImageId(NEXT_ID.fetch_add(1, SeqCst)),
             scale_factor: 1.0,
             data: data.into(),
+            hollow: None,
         }
+    }
+
+    /// A single-frame image with its original identity and dimensions, without
+    /// its pixel buffer. Windows can paint it while their atlas has the tile.
+    pub fn hollow(&self) -> Option<Self> {
+        (self.data.len() == 1).then(|| Self {
+            id: self.id,
+            scale_factor: self.scale_factor,
+            data: SmallVec::new(),
+            hollow: Some(self.size(0)),
+        })
+    }
+
+    /// Whether this image only carries its identity and dimensions.
+    pub fn is_hollow(&self) -> bool { self.hollow.is_some() }
+
+    /// Sets device pixels per logical pixel, without changing the stored pixels.
+    pub fn with_scale_factor(mut self, scale_factor: f32) -> Self {
+        self.scale_factor = scale_factor;
+        self
     }
 
     /// Convert this image into a byte slice.
@@ -82,6 +105,7 @@ impl RenderImage {
 
     /// Get the size of this image, in pixels.
     pub fn size(&self, frame_index: usize) -> Size<DevicePixels> {
+        if let Some(size) = self.hollow { return if frame_index == 0 { size } else { Size::default() } }
         self.data
             .get(frame_index)
             .map(|frame| {
@@ -107,7 +131,7 @@ impl RenderImage {
 
     /// Get the number of frames for this image.
     pub fn frame_count(&self) -> usize {
-        self.data.len()
+        if self.is_hollow() { 1 } else { self.data.len() }
     }
 }
 
