@@ -710,6 +710,8 @@ mod tests {
             presses: Vec::new(),
             paints_native_view_twice: false,
             unmark_count: 0,
+            cancel_count: 0,
+            has_marked_text: false,
         });
         cx.run_until_parked();
 
@@ -744,6 +746,35 @@ mod tests {
         assert_eq!(unmark_count, 1);
     }
 
+    #[gpui::test]
+    fn focus_moves_commit_and_an_explicit_cancel_removes_only_the_marked_range(cx: &mut TestAppContext) {
+        let window = open_window(cx);
+        window.update(cx, |view, window, cx| {
+            window.set_commit_composition_on_focus_change(true);
+            window.focus(&view.other_focus, cx);
+            view.has_marked_text = true;
+        }).unwrap();
+
+        window.update(cx, |view, window, cx| {
+            let transient = cx.focus_handle();
+            window.focus(&transient, cx);
+            window.focus(&view.other_focus, cx);
+        }).unwrap();
+        assert_eq!(window.update(cx, |view, _, _| view.unmark_count).unwrap(), 0);
+
+        window.update(cx, |_, window, cx| window.blur(cx)).unwrap();
+        assert_eq!(window.update(cx, |view, _, _| (view.unmark_count, view.cancel_count)).unwrap(), (1, 0));
+
+        window.update(cx, |view, window, cx| {
+            window.focus(&view.other_focus, cx);
+            view.has_marked_text = true;
+        }).unwrap();
+        window.update(cx, |_, window, cx| {
+            window.finish_composition(crate::CompositionEnd::Cancel, cx);
+        }).unwrap();
+        assert_eq!(window.update(cx, |view, _, _| (view.unmark_count, view.cancel_count)).unwrap(), (1, 1));
+    }
+
     actions!(native_view_tests, [Reserved, Ordinary]);
 
     struct TestView {
@@ -757,6 +788,8 @@ mod tests {
         /// How many times the input handler of the "cover" element was told to
         /// end its composition.
         unmark_count: usize,
+        cancel_count: usize,
+        has_marked_text: bool,
     }
 
     impl Render for TestView {
@@ -857,8 +890,8 @@ mod tests {
             None
         }
 
-        fn marked_text_range(&mut self, _: &mut Window, _: &mut App) -> Option<Range<usize>> {
-            None
+        fn marked_text_range(&mut self, _: &mut Window, cx: &mut App) -> Option<Range<usize>> {
+            self.view.read(cx).has_marked_text.then_some(2..6)
         }
 
         fn text_for_range(
@@ -871,13 +904,13 @@ mod tests {
             None
         }
 
-        fn replace_text_in_range(
-            &mut self,
-            _: Option<Range<usize>>,
-            _: &str,
-            _: &mut Window,
-            _: &mut App,
-        ) {
+        fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut App) {
+            assert_eq!(range, Some(2..6));
+            assert!(text.is_empty());
+            self.view.update(cx, |view, _| {
+                view.has_marked_text = false;
+                view.cancel_count += 1;
+            });
         }
 
         fn replace_and_mark_text_in_range(
@@ -891,7 +924,10 @@ mod tests {
         }
 
         fn unmark_text(&mut self, _: &mut Window, cx: &mut App) {
-            self.view.update(cx, |view, _| view.unmark_count += 1);
+            self.view.update(cx, |view, _| {
+                view.has_marked_text = false;
+                view.unmark_count += 1;
+            });
         }
 
         fn bounds_for_range(
@@ -922,6 +958,8 @@ mod tests {
             presses: Vec::new(),
             paints_native_view_twice: false,
             unmark_count: 0,
+            cancel_count: 0,
+            has_marked_text: false,
         })
     }
 
