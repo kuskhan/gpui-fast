@@ -8,7 +8,7 @@
 use accesskit::{Action, NodeId, TreeUpdate};
 use gpui_util::collections::FxHashMap;
 
-use crate::{Pixels, SharedString, Size};
+use crate::{Bounds, Pixels, SharedString, Size};
 
 #[derive(Default)]
 pub(crate) struct FrameDebugInfo {
@@ -96,7 +96,11 @@ impl A11yDebug {
 
     /// Serialize the last tree update to a readable JSON string. Node ids are
     /// replaced with short ephemeral ids (`a`, `b`, ..., `z`, `aa`, ...).
-    pub(crate) fn to_json(&self, fast_tab_stop_count: Option<usize>) -> Option<String> {
+    pub(crate) fn to_json(
+        &self,
+        fast_tab_stop_count: Option<usize>,
+        node_bounds: &FxHashMap<NodeId, Bounds<Pixels>>,
+    ) -> Option<String> {
         let update = self.last_tree_update.as_ref()?;
 
         let mut ephemeral: FxHashMap<NodeId, String> = FxHashMap::default();
@@ -125,7 +129,15 @@ impl A11yDebug {
                 .unwrap_or_default();
             #[cfg(not(debug_assertions))]
             let provenance = NodeProvenance::default();
-            let value = node_to_json(*id, node, &ephemeral, &provenance);
+            let mut value = node_to_json(*id, node, &ephemeral, &provenance);
+            if let Some(bounds) = node_bounds.get(id) {
+                value["bounds"] = serde_json::json!({
+                    "x": bounds.origin.x.0,
+                    "y": bounds.origin.y.0,
+                    "width": bounds.size.width.0,
+                    "height": bounds.size.height.0,
+                });
+            }
             nodes.insert(key, value);
         }
 
