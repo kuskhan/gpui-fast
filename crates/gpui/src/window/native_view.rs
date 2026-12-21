@@ -712,6 +712,7 @@ mod tests {
             unmark_count: 0,
             cancel_count: 0,
             has_marked_text: false,
+            explicitly_end_new_focus: false,
         });
         cx.run_until_parked();
 
@@ -783,10 +784,11 @@ mod tests {
         cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
         let frame = RequestFrameOptions { require_presentation: true, ..Default::default() };
 
-        for (completed, text) in ["한", "に"].into_iter().enumerate() {
+        for (completed, (text, explicitly_end_new_focus)) in [("한", false), ("に", true)].into_iter().enumerate() {
             window.update(cx, |view, window, cx| {
                 window.set_commit_composition_on_focus_change(true);
                 window.focus(&view.other_focus, cx);
+                view.explicitly_end_new_focus = explicitly_end_new_focus;
             }).unwrap();
             platform.simulate_frame_request(frame);
 
@@ -827,6 +829,7 @@ mod tests {
         unmark_count: usize,
         cancel_count: usize,
         has_marked_text: bool,
+        explicitly_end_new_focus: bool,
     }
 
     impl Render for TestView {
@@ -961,6 +964,10 @@ mod tests {
             self.view.update(cx, |view, cx| {
                 view.has_marked_text = true;
                 window.focus(&view.native_view.focus_handle(cx), cx);
+                if view.explicitly_end_new_focus {
+                    window.finish_composition(crate::CompositionEnd::Commit, cx);
+                    window.finish_composition(crate::CompositionEnd::Cancel, cx);
+                }
             });
         }
 
@@ -1001,6 +1008,7 @@ mod tests {
             unmark_count: 0,
             cancel_count: 0,
             has_marked_text: false,
+            explicitly_end_new_focus: false,
         })
     }
 
