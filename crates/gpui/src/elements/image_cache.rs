@@ -24,6 +24,7 @@ pub fn image_cache(image_cache_provider: impl ImageCacheProvider) -> ImageCacheE
 #[derive(Clone)]
 pub struct AnyImageCache {
     image_cache: AnyEntity,
+    peek_fn: fn(&AnyEntity, &Resource, &App) -> Option<Result<Arc<RenderImage>, ImageCacheError>>,
     load_fn: fn(
         image_cache: &AnyEntity,
         resource: &Resource,
@@ -36,12 +37,18 @@ impl<I: ImageCache> From<Entity<I>> for AnyImageCache {
     fn from(image_cache: Entity<I>) -> Self {
         Self {
             image_cache: image_cache.into_any(),
+            peek_fn: any_image_cache::peek::<I>,
             load_fn: any_image_cache::load::<I>,
         }
     }
 }
 
 impl AnyImageCache {
+    /// Reads a cached result without starting or subscribing to a load.
+    pub fn peek(&self, resource: &Resource, cx: &App) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        (self.peek_fn)(&self.image_cache, resource, cx)
+    }
+
     /// Load an image given a resource
     /// returns the result of loading the image if it has finished loading, or None if it is still loading
     pub fn load(
@@ -56,6 +63,10 @@ impl AnyImageCache {
 
 mod any_image_cache {
     use super::*;
+
+    pub(crate) fn peek<I: ImageCache>(image_cache: &AnyEntity, resource: &Resource, cx: &App) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        image_cache.clone().downcast::<I>().ok()?.read(cx).peek(resource)
+    }
 
     pub(crate) fn load<I: 'static + ImageCache>(
         image_cache: &AnyEntity,
@@ -188,6 +199,9 @@ impl ImageCacheItem {
 /// An object that can handle the caching and unloading of images.
 /// Implementations of this trait should ensure that images are removed from all windows when they are no longer needed.
 pub trait ImageCache: 'static {
+    /// Inspects a completed cache entry without affecting its lifetime.
+    fn peek(&self, _resource: &Resource) -> Option<Result<Arc<RenderImage>, ImageCacheError>> { None }
+
     /// Load an image given a resource
     /// returns the result of loading the image if it has finished loading, or None if it is still loading
     fn load(
@@ -286,6 +300,10 @@ impl RetainAllImageCache {
 }
 
 impl ImageCache for RetainAllImageCache {
+    fn peek(&self, resource: &Resource) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        self.0.get(&hash(resource))?.get()
+    }
+
     fn load(
         &mut self,
         resource: &Resource,
