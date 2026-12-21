@@ -44,12 +44,18 @@ pub(crate) fn requested(style: FontStyle) -> bool {
     matches!(style, FontStyle::Italic | FontStyle::Oblique)
 }
 
+const OBLIQUE_DEGREES: f64 = 12.;
+
+pub(crate) fn skew(italic: bool) -> f32 {
+    if italic { (OBLIQUE_DEGREES as f32).to_radians().tan() } else { 0. }
+}
+
 pub(crate) fn sized(font: &Font, size: f64, italic: bool) -> CTFont {
     let native = font.native_font();
     if !italic {
         return native.clone_with_font_size(size);
     }
-    let matrix = CGAffineTransform::new(1., 0., 12_f64.to_radians().tan(), 1., 0., 0.);
+    let matrix = CGAffineTransform::new(1., 0., OBLIQUE_DEGREES.to_radians().tan(), 1., 0., 0.);
     unsafe {
         CTFont::wrap_under_create_rule(CTFontCreateCopyWithAttributes(
             native.as_concrete_TypeRef(),

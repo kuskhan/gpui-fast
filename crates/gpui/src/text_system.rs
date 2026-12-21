@@ -707,6 +707,21 @@ struct WindowFontCache {
     font_metrics: Vec<Option<FontMetrics>>,
 }
 
+/// One command of a [glyph outline](WindowTextSystem::glyph_outline), in font units with y up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GlyphOutlineCmd {
+    /// Start a contour at this point.
+    MoveTo([f32; 2]),
+    /// Add a line to this point.
+    LineTo([f32; 2]),
+    /// Add a quadratic curve with one control point and an end point.
+    QuadTo([f32; 2], [f32; 2]),
+    /// Add a cubic curve with two control points and an end point.
+    CubicTo([f32; 2], [f32; 2], [f32; 2]),
+    /// Close the current contour.
+    Close,
+}
+
 /// The GPUI text layout subsystem.
 #[derive(Deref)]
 pub struct WindowTextSystem {
@@ -718,6 +733,11 @@ pub struct WindowTextSystem {
 }
 
 impl WindowTextSystem {
+    /// The glyph's outline in font units, with y up, if the platform exposes one.
+    pub fn glyph_outline(&self, font_id: FontId, glyph_id: GlyphId) -> Option<Vec<GlyphOutlineCmd>> {
+        self.text_system.platform_text_system.glyph_outline(font_id, glyph_id)
+    }
+
     /// Create a new WindowTextSystem with the given TextSystem.
     pub fn new(text_system: Arc<TextSystem>) -> Self {
         let font_generation = text_system.font_generation.load(Ordering::Acquire);
