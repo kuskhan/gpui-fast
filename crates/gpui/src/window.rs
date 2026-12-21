@@ -7993,6 +7993,11 @@ impl Window {
         self.platform_window.toggle_simple_fullscreen();
     }
 
+    /// Enables composition, or requests direct input for modal editor commands.
+    pub fn set_ime_active(&self, active: bool) {
+        self.platform_window.set_ime_active(active);
+    }
+
     /// Updates the IME panel position suggestions for languages like japanese, chinese.
     pub fn invalidate_character_coordinates(&self) {
         self.on_next_frame(|window, cx| {
@@ -9612,6 +9617,19 @@ mod tests {
     /// Visibility transitions reach observers exactly once each, with the new
     /// state already stored on the window, and never wake the platform for a
     /// frame: the platform requests one itself when it resumes presenting.
+    #[gpui::test]
+    fn modal_edits_can_control_composition_on_one_window(cx: &mut TestAppContext) {
+        let modal = cx.add_window(|_, _| EmptyView);
+        let other = cx.add_window(|_, _| EmptyView);
+        let modal_platform = cx.test_window(modal.into());
+        let other_platform = cx.test_window(other.into());
+        cx.update_window(modal.into(), |_, window, _| window.set_ime_active(false)).unwrap();
+        assert!(!modal_platform.0.lock().ime_active);
+        assert!(other_platform.0.lock().ime_active);
+        cx.update_window(modal.into(), |_, window, _| window.set_ime_active(true)).unwrap();
+        assert!(modal_platform.0.lock().ime_active);
+    }
+
     #[gpui::test]
     fn test_window_visibility(cx: &mut TestAppContext) {
         use crate::WindowVisibility;
