@@ -16,7 +16,7 @@ use core_foundation::{number::CFNumber, string::CFStringRef};
 use core_text::font_descriptor::{
     kCTFontSlantTrait, kCTFontSymbolicTrait, kCTFontWeightTrait, kCTFontWidthTrait,
 };
-use font_kit::{font::Font, properties::Properties};
+use font_kit::{font::Font, properties::{Properties, Weight}};
 
 /// Whether CoreText gives each of `font`'s traits as a number.
 pub(crate) fn readable(font: &Font) -> bool {
@@ -38,9 +38,43 @@ pub(crate) fn readable(font: &Font) -> bool {
 
 /// `font`'s properties, or regular ones when its traits can't be read.
 pub(crate) fn properties(font: &Font) -> Properties {
-    if readable(font) {
-        font.properties()
-    } else {
-        Properties::default()
+    if !readable(font) { return Properties::default(); }
+    let mut properties = font.properties();
+    let traits = font.native_font().all_traits();
+    let weight = traits.find(unsafe { kCTFontWeightTrait })
+        .and_then(|value| value.downcast::<CFNumber>())
+        .and_then(|number| number.to_f64()).filter(|weight| weight.is_finite()).unwrap_or(0.);
+    properties.weight = Weight(css_weight(weight));
+    properties
+}
+
+fn css_weight(weight: f64) -> f32 {
+    // The NSFontWeight constants from UltraLight to Black. CoreText may have
+    // widened an f32 by the time we see it, particularly for Medium.
+    const WEIGHTS: [f64; 9] = [-0.8, -0.6, -0.4, 0., 0.23, 0.3, 0.4, 0.56, 0.62];
+    match WEIGHTS.iter().position(|&value| weight <= value + 1e-6) {
+        Some(0) => 100.,
+        Some(index) => {
+            let before = WEIGHTS[index - 1];
+            let part = ((weight - before) / (WEIGHTS[index] - before)).min(1.);
+            (100. * (index as f64 + part)) as f32
+        }
+        None => 900.,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::css_weight;
+
+    #[test]
+    fn appkit_weight_constants_map_to_their_css_hundreds() {
+        for (index, weight) in [-0.8f32, -0.6, -0.4, 0., 0.23, 0.3, 0.4, 0.56, 0.62].into_iter().enumerate() {
+            let css = css_weight(f64::from(weight));
+            assert!((css - 100. * (index + 1) as f32).abs() < 0.001);
+        }
+        assert_eq!(css_weight(0.115), 450.);
+        assert_eq!(css_weight(-1.), 100.);
+        assert_eq!(css_weight(1.), 900.);
     }
 }
