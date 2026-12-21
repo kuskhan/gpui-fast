@@ -1652,6 +1652,7 @@ pub struct Window {
     focus_enabled: bool,
     commit_composition_on_focus_change: bool,
     composition_ends: VecDeque<(FocusId, crate::CompositionEnd, bool)>,
+    composition_flush_scheduled: bool,
     /// Incremented every time focus moves. Used to invalidate a
     /// pending keyboard activation state when focus changes.
     pub(crate) focus_generation: u64,
@@ -2864,6 +2865,7 @@ impl Window {
             focus_enabled: true,
             commit_composition_on_focus_change: false,
             composition_ends: VecDeque::new(),
+            composition_flush_scheduled: false,
             focus_generation: 0,
             pending_input: None,
             pending_modifier: ModifierState::default(),
@@ -3146,10 +3148,11 @@ impl Window {
     fn request_composition_end(&mut self, end: crate::CompositionEnd, on_focus_change: bool, cx: &mut App) {
         if !self.platform_window.supports_composition_finish() { return }
         let Some(focus) = self.focus else { return };
-        let pending = !self.composition_ends.is_empty();
-        // Only the first departing focus before effects flush can own the
-        // current composition. An explicit request can still target the new input.
-        if pending && on_focus_change { return }
+        // Only the first departure before effects flush can own the marked
+        // text. Preserve an explicit request for that same input.
+        if on_focus_change && self.composition_ends.iter().any(|(queued, _, departing)| {
+            *departing || *queued == focus
+        }) { return }
 
         let request = (focus, end, on_focus_change);
         if let Some(earlier) = self.composition_ends.iter_mut().find(|earlier| earlier.0 == focus) {
@@ -3157,14 +3160,21 @@ impl Window {
         } else {
             self.composition_ends.push_back(request);
         }
-        if !pending {
-            self.defer(cx, |window, cx| window.complete_composition(cx, true));
+        if !self.composition_flush_scheduled {
+            self.composition_flush_scheduled = true;
+            self.defer(cx, |window, cx| {
+                window.composition_flush_scheduled = false;
+                if window.complete_composition(cx, true) {
+                    window.refresh();
+                }
+            });
         }
     }
 
-    fn complete_composition(&mut self, cx: &mut App, defer_if_detached: bool) {
-        // Completing a composition can run application code. Leave additional
-        // requests it appends to the next effect or draw.
+    fn complete_composition(&mut self, cx: &mut App, defer_if_detached: bool) -> bool {
+        // Completing a composition can run application code. Requests it
+        // adds schedule their own effect after the current batch.
+        let mut changed = false;
         for _ in 0..self.composition_ends.len() {
             let Some(request @ (focus, end, on_focus_change)) = self.composition_ends.pop_front() else { break };
             if on_focus_change && self.focus == Some(focus) { continue }
@@ -3193,7 +3203,7 @@ impl Window {
             if let Some(input) = selected {
                 if input.finish_composition_during_update(end, self, cx) {
                     self.platform_window.discard_native_marked_text();
-                    self.refresh();
+                    changed = true;
                 }
             }
             match (next_slot, old_slot) {
@@ -3210,6 +3220,7 @@ impl Window {
                 break;
             }
         }
+        changed
     }
 
     /// Move focus to the element associated with the given [`FocusHandle`].
@@ -4459,7 +4470,7 @@ impl Window {
 
         // Focus can move during layout. The old frame's input handler is still
         // available here, before registering the new frame's input handler.
-        self.complete_composition(cx, false);
+        let composition_changed = self.complete_composition(cx, false);
 
         // Register requested input handler with the platform window.
         // Use .take() instead of .pop() to preserve Vec length, so that cached
@@ -4555,8 +4566,9 @@ impl Window {
         // Focus listeners may move focus (e.g. a dock forwarding focus to its active
         // panel). `Window::focus` suppresses `refresh` while a draw is in progress, so
         // schedule another frame here to render the new focus state and dispatch the
-        // resulting focus events.
-        if self.focus != focus_before_listeners {
+        // resulting focus events. Composition completed during paint also
+        // needs another frame to clear the mark from the rendered input.
+        if composition_changed || self.focus != focus_before_listeners {
             self.refresh();
         }
         self.needs_present.set(true);
