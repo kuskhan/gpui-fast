@@ -73,6 +73,7 @@ mod context;
 mod entity_map;
 #[cfg(any(test, feature = "test-support"))]
 mod headless_app_context;
+mod unwind;
 #[cfg(any(test, feature = "test-support"))]
 mod test_app;
 #[cfg(any(test, feature = "test-support"))]
@@ -1591,8 +1592,13 @@ impl App {
     #[inline(always)]
     pub(crate) fn update<R>(&mut self, update: impl FnOnce(&mut Self) -> R) -> R {
         self.start_update();
-        let result = update(self);
-        self.finish_update();
+        // lotion: lowers the count on an unwind too (app/unwind.rs).
+        let count = unwind::UpdateCount { cx: self };
+        let result = update(&mut *count.cx);
+        if count.cx.pending_updates == 1 {
+            count.cx.flush_effects();
+        }
+        drop(count);
         result
     }
 
@@ -3586,19 +3592,27 @@ impl App {
         update: &mut dyn FnMut(Option<(AnyView, &mut Window, &mut App)>),
     ) {
         self.update(|cx| {
-            let Some(mut window) = cx.windows.get_mut(window_id).and_then(Option::take) else {
+            let Some(window) = cx.windows.get_mut(window_id).and_then(Option::take) else {
                 update(None);
                 return;
             };
 
             let root_view = window.root.clone().unwrap();
 
-            cx.window_update_stack.push(WindowUpdateEntry {
-                window_id: window.handle.id,
-                display_id: window.display_id(),
+            // lotion: puts the window back if `update` unwinds (app/unwind.rs).
+            let display_id = window.display_id();
+            let mut lease = unwind::WindowLease::new(&mut *cx, window, window_id);
+            lease.cx.window_update_stack.push(WindowUpdateEntry {
+                window_id,
+                display_id,
                 pending_image_drops: Vec::new(),
             });
-            update(Some((root_view, &mut window, cx)));
+            if let Some(window) = lease.window.as_deref_mut() {
+                update(Some((root_view, window, &mut *lease.cx)));
+            }
+            let Some(mut window) = lease.finish() else {
+                return;
+            };
             if let Some(entry) = cx.window_update_stack.pop() {
                 for image in entry.pending_image_drops {
                     window.drop_image(image).log_err();
@@ -3655,9 +3669,12 @@ impl App {
         update: &mut dyn FnMut(&mut dyn Any, &mut App),
     ) {
         self.update(|cx| {
-            let mut lease = cx.entities.lease_erased(handle, entity_type);
-            update(lease.entity.as_deref_mut().unwrap(), cx);
-            cx.entities.end_lease_erased(handle.entity_id, lease);
+            let lease = cx.entities.lease_erased(handle, entity_type);
+            // lotion: ends the lease if `update` unwinds too (app/unwind.rs).
+            let mut lease = unwind::EntityLease::new(&mut *cx, lease, handle.entity_id);
+            if let Some(entity) = lease.lease.as_mut().and_then(|lease| lease.entity.as_deref_mut()) {
+                update(entity, &mut *lease.cx);
+            }
         });
     }
 
