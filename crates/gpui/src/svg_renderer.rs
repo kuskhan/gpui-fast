@@ -83,6 +83,8 @@ pub struct RenderSvgParams {
 pub struct SvgRenderer {
     asset_source: Arc<dyn AssetSource>,
     usvg_options: Arc<usvg::Options<'static>>,
+    enriched_fontdb: Arc<OnceLock<Mutex<FontDatabase>>>,
+    pending_fonts: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
 /// A parsed SVG document that can be rasterized at any scale.
@@ -137,21 +139,31 @@ impl SvgRenderer {
         // of the system font database for code paths that never render SVGs
         // (e.g. tests).
         let enriched_fontdb = Arc::new(OnceLock::<Mutex<FontDatabase>>::new());
+        let pending_fonts = Arc::new(Mutex::new(Vec::new()));
 
         let default_font_resolver = usvg::FontResolver::default_font_selector();
         let font_resolver = Box::new({
             let asset_source = asset_source.clone();
             let enriched_fontdb = enriched_fontdb.clone();
+            let pending_fonts = pending_fonts.clone();
             move |font: &usvg::Font, db: &mut Arc<usvg::fontdb::Database>| {
-                let fontdb = enriched_fontdb.get_or_init(|| {
-                    let mut db = (**SYSTEM_FONT_DB).clone();
-                    load_bundled_fonts(&*asset_source, &mut db);
-                    fix_generic_font_families(&mut db);
-                    Mutex::new(FontDatabase {
-                        database: Arc::new(db),
-                        owned_faces: FxHashMap::default(),
-                        remaining_owned_bytes: MAX_OWNED_FONT_BYTES,
-                        fallback_faces: FxHashMap::default(),
+                let fontdb = enriched_fontdb.get().unwrap_or_else(|| {
+                    // Keep the pending list locked until the database is published.
+                    // Late font delivery then either contributes here or updates that database.
+                    let mut pending = pending_fonts.lock();
+                    enriched_fontdb.get_or_init(|| {
+                        let mut db = (**SYSTEM_FONT_DB).clone();
+                        load_bundled_fonts(&*asset_source, &mut db);
+                        for data in pending.drain(..) {
+                            db.load_font_data(data);
+                        }
+                        fix_generic_font_families(&mut db);
+                        Mutex::new(FontDatabase {
+                            database: Arc::new(db),
+                            owned_faces: FxHashMap::default(),
+                            remaining_owned_bytes: MAX_OWNED_FONT_BYTES,
+                            fallback_faces: FxHashMap::default(),
+                        })
                     })
                 });
                 if db.is_empty() {
@@ -170,6 +182,7 @@ impl SvgRenderer {
                 Some(fontdb.lock().owned_face(db, id))
             }
         });
+        let fallback_fontdb = enriched_fontdb.clone();
         let default_fallback_selection = usvg::FontResolver::default_fallback_selector();
         let fallback_selection = Box::new(
             move |ch: char, fonts: &[usvg::fontdb::ID], db: &mut Arc<usvg::fontdb::Database>| {
@@ -184,7 +197,7 @@ impl SvgRenderer {
 
                     default_fallback_selection(ch, fonts, db)
                 };
-                let Some(fontdb) = enriched_fontdb.get() else {
+                let Some(fontdb) = fallback_fontdb.get() else {
                     return select(fonts);
                 };
                 let face = cached_fallback_face(fontdb, ch, fonts, select)?;
@@ -206,6 +219,26 @@ impl SvgRenderer {
         Self {
             asset_source,
             usvg_options: Arc::new(options),
+            enriched_fontdb,
+            pending_fonts,
+        }
+    }
+
+    /// Adds application-provided faces for SVG text, including fonts loaded
+    /// after the first render. All clones of this renderer share the faces.
+    pub fn add_fonts(&self, fonts: impl IntoIterator<Item = std::borrow::Cow<'static, [u8]>>) {
+        let mut pending = self.pending_fonts.lock();
+        let fonts = fonts.into_iter().map(std::borrow::Cow::into_owned);
+        if let Some(db) = self.enriched_fontdb.get() {
+            let mut db = db.lock();
+            let database = Arc::make_mut(&mut db.database);
+            for data in fonts {
+                database.load_font_data(data);
+            }
+            fix_generic_font_families(database);
+            db.fallback_faces.clear();
+        } else {
+            pending.extend(fonts);
         }
     }
 
@@ -541,6 +574,37 @@ mod tests {
     const IBM_PLEX_REGULAR: &[u8] =
         include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf");
     const LILEX_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/lilex/Lilex-Regular.ttf");
+
+    #[test]
+    fn added_svg_fonts_belong_to_one_renderer_before_and_after_initial_layout() -> Result<()> {
+        let early = SvgRenderer::new(Arc::new(()));
+        let late = SvgRenderer::new(Arc::new(()));
+        let unrelated = SvgRenderer::new(Arc::new(()));
+        let clone = late.clone();
+        let font = SvgTextFont { family: "IBM Plex Sans", size: 16., weight: "normal", style: "normal" };
+        let layout = |renderer: &SvgRenderer| renderer.measure_text_width("Lotion", &font);
+        let faces = |renderer: &SvgRenderer| renderer.enriched_fontdb.get().unwrap().lock().database.faces().count();
+
+        early.add_fonts([Cow::Borrowed(IBM_PLEX_REGULAR)]);
+        let early_width = layout(&early)?;
+        layout(&late)?;
+        layout(&unrelated)?;
+        let baseline = faces(&unrelated);
+        let late_before = faces(&late);
+        let early_added = early.enriched_fontdb.get().unwrap().lock().database.faces().any(|face| {
+            match &face.source {
+                usvg::fontdb::Source::Binary(data) => data.as_ref().as_ref() == IBM_PLEX_REGULAR,
+                _ => false,
+            }
+        });
+        assert!(early_added);
+
+        clone.add_fonts([Cow::Borrowed(IBM_PLEX_REGULAR)]);
+        assert_eq!(faces(&late), late_before + 1);
+        assert_eq!(layout(&late)?, early_width);
+        assert_eq!(faces(&unrelated), baseline);
+        Ok(())
+    }
 
     #[test]
     fn renders_parsed_svg_at_requested_size() -> Result<()> {
