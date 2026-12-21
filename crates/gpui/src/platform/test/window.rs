@@ -480,6 +480,8 @@ impl PlatformWindow for TestWindow {
         crate::Capslock::default()
     }
 
+    fn supports_composition_finish(&self) -> bool { true }
+
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
         self.0.lock().input_handler = Some(input_handler);
     }
