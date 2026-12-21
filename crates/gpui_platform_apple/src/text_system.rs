@@ -186,6 +186,47 @@ impl Default for AppleTextSystem {
 }
 
 impl PlatformTextSystem for AppleTextSystem {
+    // Use the same synthetic italic shear as CoreText shaping and glyph rasterisation.
+    fn glyph_outline(&self, font_id: FontId, glyph_id: GlyphId) -> Option<Vec<gpui::GlyphOutlineCmd>> {
+        use font_kit::{hinting::HintingOptions, outline::OutlineSink};
+        use gpui::GlyphOutlineCmd as C;
+        use pathfinder_geometry::line_segment::LineSegment2F;
+        struct Sink(Vec<C>, f32);
+        impl Sink {
+            fn p(&self, v: Vector2F) -> [f32; 2] {
+                [v.x() + v.y() * self.1, v.y()]
+            }
+        }
+        impl OutlineSink for Sink {
+            fn move_to(&mut self, to: Vector2F) {
+                let p = self.p(to);
+                self.0.push(C::MoveTo(p));
+            }
+            fn line_to(&mut self, to: Vector2F) {
+                let p = self.p(to);
+                self.0.push(C::LineTo(p));
+            }
+            fn quadratic_curve_to(&mut self, ctrl: Vector2F, to: Vector2F) {
+                let (a, b) = (self.p(ctrl), self.p(to));
+                self.0.push(C::QuadTo(a, b));
+            }
+            fn cubic_curve_to(&mut self, ctrl: LineSegment2F, to: Vector2F) {
+                let (a, b, c) = (self.p(ctrl.from()), self.p(ctrl.to()), self.p(to));
+                self.0.push(C::CubicTo(a, b, c));
+            }
+            fn close(&mut self) {
+                self.0.push(C::Close);
+            }
+        }
+        let state = self.0.read();
+        let font = state.fonts.get(font_id.0)?;
+        let skew = crate::fast::synthetic_italic::skew(state.italics.contains(font_id));
+        let mut sink = Sink(vec![], skew);
+        if glyph_id.0 >= font.glyph_count() { return None; }
+        font.outline(glyph_id.0, HintingOptions::None, &mut sink).ok()?;
+        (!sink.0.is_empty()).then_some(sink.0)
+    }
+
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.0.write().add_fonts(fonts)
     }
@@ -1052,6 +1093,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn glyph_outlines_use_font_units_and_the_synthetic_italic_shear() {
+        use gpui::GlyphOutlineCmd::{Close, MoveTo};
+
+        let system = AppleTextSystem::new();
+        let normal = system.font_id(&font("Helvetica")).unwrap();
+        let glyph = system.glyph_for_char(normal, 'S').unwrap();
+        let italic = {
+            let mut state = system.0.write();
+            let super::AppleTextSystemState { italics, fonts, .. } = &mut *state;
+            italics.select(fonts, normal, true)
+        };
+        assert_ne!(normal, italic);
+
+        let upright = system.glyph_outline(normal, glyph).unwrap();
+        let tilted = system.glyph_outline(italic, glyph).unwrap();
+        let (Some(MoveTo([x, y])), Some(MoveTo([tilted_x, tilted_y]))) = (upright.first(), tilted.first()) else {
+            panic!("a contour starts with a move");
+        };
+        assert!(*y > system.font_metrics(normal).units_per_em as f32 / 10.0);
+        assert_eq!(y, tilted_y);
+        let skew = crate::fast::synthetic_italic::skew(true);
+        assert!((tilted_x - (x + y * skew)).abs() < 0.01);
+        assert_eq!(upright.last(), Some(&Close));
+        assert!(system.glyph_outline(normal, GlyphId(u32::MAX)).is_none());
     }
 
     #[test]

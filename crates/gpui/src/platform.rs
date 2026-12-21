@@ -1625,6 +1625,11 @@ pub trait PlatformTextSystem: Send + Sync {
     fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId>;
     /// Get raster bounds for a glyph.
     fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>>;
+    /// A glyph's outline in font units, with y up. Returns `None` when the
+    /// platform cannot supply an outline, including for bitmap-only glyphs.
+    fn glyph_outline(&self, _font_id: FontId, _glyph_id: GlyphId) -> Option<Vec<crate::GlyphOutlineCmd>> {
+        None
+    }
     /// Rasterize a glyph.
     fn rasterize_glyph(
         &self,
