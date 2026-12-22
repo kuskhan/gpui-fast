@@ -39,4 +39,5 @@ mod text_shaping;
 mod tooltip;
 mod tracked_entities;
 mod truncation;
+mod wheel_glide;
 mod wheel_notifies;
