@@ -1616,10 +1616,11 @@ pub struct Window {
     pub(crate) focus_lost_listeners: SingleSubscriberSet<AnyObserver>,
     focus_lost_path: SmallVec<[FocusId; 8]>,
     pub(crate) default_prevented: bool,
+    pub(crate) wheel_glide: crate::fast::wheel_glide::WheelGlide,
     pub(crate) mouse_position: Point<Pixels>,
     pub(crate) mouse_hit_test: HitTest,
     pub(crate) fast_pointer_outside: bool,
-    modifiers: Modifiers,
+    pub(crate) modifiers: Modifiers,
     capslock: Capslock,
     scale_factor: f32,
     pub(crate) bounds_observers: SingleSubscriberSet<AnyObserver>,
@@ -2827,6 +2828,7 @@ impl Window {
             focus_lost_listeners: SingleSubscriberSet::new(),
             focus_lost_path: SmallVec::new(),
             default_prevented: true,
+            wheel_glide: crate::fast::wheel_glide::WheelGlide::default(),
             mouse_position,
             mouse_hit_test: HitTest::default(),
             fast_pointer_outside: false,
@@ -6787,6 +6789,9 @@ impl Window {
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
         if let Some(result) = crate::fast::beyond_window::outside_press::dispatch(self, &event, cx)
         {
+            return result;
+        }
+        if let Some(result) = crate::fast::wheel_glide::dispatch(self, &event, cx) {
             return result;
         }
         #[cfg(feature = "profiler")]
