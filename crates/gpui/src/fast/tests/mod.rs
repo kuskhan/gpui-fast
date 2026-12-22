@@ -40,4 +40,5 @@ mod unwind;
 mod tooltip;
 mod tracked_entities;
 mod truncation;
+mod wheel_glide;
 mod wheel_notifies;
