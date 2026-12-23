@@ -4333,14 +4333,21 @@ impl Window {
         self.draw_observer = Some(Box::new(observer));
     }
 
+    /// Tells the observer, which stays installed while the frame is drawn: a
+    /// draw that panics must not lose it. One that replaces itself is dropped.
+    fn observe_draw(&mut self, phase: WindowDrawPhase, cx: &mut App) {
+        let Some(mut observer) = self.draw_observer.take() else {
+            return;
+        };
+        observer(phase, self, cx);
+        self.draw_observer.get_or_insert(observer);
+    }
+
     /// Produces a new frame and assigns it to `rendered_frame`. To actually show
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
-        let mut draw_observer = self.draw_observer.take();
-        if let Some(observer) = draw_observer.as_mut() {
-            observer(WindowDrawPhase::Before, self, cx);
-        }
+        self.observe_draw(WindowDrawPhase::Before, cx);
         // Drain every draw in profiler builds so a previous frame's
         // first-invalidation timestamp can't be attributed to this one.
         #[cfg(feature = "profiler")]
@@ -4527,12 +4534,7 @@ impl Window {
             self.debug_frame_overlay.record_frame(draw_duration);
         }
 
-        if let Some(mut observer) = draw_observer {
-            observer(WindowDrawPhase::After, self, cx);
-            if self.draw_observer.is_none() {
-                self.draw_observer = Some(observer);
-            }
-        }
+        self.observe_draw(WindowDrawPhase::After, cx);
 
         // Exit the scope to obtain the arena-clear token this draw owes; the
         // scope's teardown itself happens in `ElementArenaScope::drop`.
@@ -10570,6 +10572,38 @@ mod tests {
             assert_eq!(renders.get(), before_reuse, "a clean child reuses its paint");
         }).unwrap();
         assert_eq!(&*phases.borrow(), &[Before, After, Before, After]);
+    }
+
+    #[gpui::test]
+    fn a_failed_draw_keeps_its_observer(cx: &mut TestAppContext) {
+        use crate::WindowDrawPhase::{After, Before};
+
+        struct Failing(Rc<Cell<bool>>);
+        impl Render for Failing {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                if self.0.take() {
+                    std::panic::resume_unwind(Box::new("render"));
+                }
+                div()
+            }
+        }
+
+        let fails = Rc::new(Cell::new(false));
+        let window = cx.add_window(|_, _| Failing(fails.clone()));
+        let phases = Rc::new(RefCell::new(Vec::new()));
+        window.update(cx, |_, window, _| {
+            let observed = phases.clone();
+            window.set_draw_observer(move |phase, _, _| observed.borrow_mut().push(phase));
+        }).unwrap();
+        fails.set(true);
+        window.update(cx, |_, window, cx| {
+            window.refresh();
+            let draw = std::panic::AssertUnwindSafe(|| window.draw(cx).clear(cx));
+            assert!(std::panic::catch_unwind(draw).is_err());
+            assert!(window.draw_observer.is_some());
+            window.observe_draw(After, cx);
+        }).unwrap();
+        assert_eq!(&*phases.borrow(), &[Before, After]);
     }
 
     #[gpui::test]
