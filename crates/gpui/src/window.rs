@@ -755,7 +755,7 @@ impl<M: Focusable + EventEmitter<DismissEvent> + Render> ManagedView for M {}
 /// Emitted by implementers of [`ManagedView`] to indicate the view should be dismissed, such as when a view is presented as a modal.
 pub struct DismissEvent;
 
-type FrameCallback = Box<dyn FnOnce(&mut Window, &mut App)>;
+pub(crate) type FrameCallback = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 pub(crate) type AnyMouseListener =
     Box<dyn FnMut(&dyn Any, DispatchPhase, &mut Window, &mut App) + 'static>;
@@ -1627,6 +1627,7 @@ pub struct Window {
     draw_observer: Option<DrawObserver>,
     pub(crate) dirty_views: FxHashSet<EntityId>,
     focus_listeners: SingleSubscriberSet<AnyWindowFocusListener>,
+    pub(crate) fast_unwind: crate::fast::unwind::WindowUnwind,
     pub(crate) focus_lost_listeners: SingleSubscriberSet<AnyObserver>,
     focus_lost_path: SmallVec<[FocusId; 8]>,
     pub(crate) default_prevented: bool,
@@ -2409,9 +2410,11 @@ impl Window {
                 if !pending_next_frame_callbacks.is_empty() {
                     handle
                         .update(&mut cx, |_, window, cx| {
-                            for callback in pending_next_frame_callbacks {
-                                callback(window, cx);
-                            }
+                            crate::fast::unwind::run_frame_callbacks(
+                                pending_next_frame_callbacks,
+                                window,
+                                cx,
+                            );
                         })
                         .with_context(|| {
                             format!(
@@ -2853,6 +2856,7 @@ impl Window {
             tooltip_bounds: None,
             dirty_views: FxHashSet::default(),
             focus_listeners: SingleSubscriberSet::new(),
+            fast_unwind: crate::fast::unwind::WindowUnwind::default(),
             focus_lost_listeners: SingleSubscriberSet::new(),
             focus_lost_path: SmallVec::new(),
             default_prevented: true,
@@ -4482,6 +4486,7 @@ impl Window {
             self.refresh();
         }
         self.can_use_subpixel_rendering = can_use_subpixel_rendering(self.platform_window.as_ref());
+        crate::fast::unwind::begin_draw(self, cx);
         self.invalidate_entities();
         cx.entities.clear_accessed();
         debug_assert!(self.rendered_entity_stack.is_empty());
@@ -4637,6 +4642,7 @@ impl Window {
         self.reset_cursor_style(cx);
         self.refreshing = false;
         self.invalidator.set_phase(DrawPhase::None);
+        crate::fast::unwind::end_draw(self);
         crate::fast::layers::hover_freeze::release_unhovered(self, cx);
         // Focus listeners may move focus (e.g. a dock forwarding focus to its active
         // panel). `Window::focus` suppresses `refresh` while a draw is in progress, so
@@ -6987,6 +6993,7 @@ impl Window {
     /// Dispatch a mouse, keyboard, or touch event on the window.
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
+        crate::fast::unwind::recover(self, cx);
         if let Some(result) = crate::fast::beyond_window::outside_press::dispatch(self, &event, cx)
         {
             return result;
@@ -7390,30 +7397,7 @@ impl Window {
             return;
         }
 
-        let mut mouse_listeners = mem::take(&mut self.rendered_frame.mouse_listeners);
-
-        // Capture phase, events bubble from back to front. Handlers for this phase are used for
-        // special purposes, such as detecting events outside of a given Bounds.
-        for listener in &mut mouse_listeners {
-            let listener = listener.as_mut().unwrap();
-            listener(event, DispatchPhase::Capture, self, cx);
-            if !cx.propagate_event {
-                break;
-            }
-        }
-
-        // Bubble phase, where most normal handlers do their work.
-        if crate::fast::composition::bubble_mouse(self, event, cx) {
-            for listener in mouse_listeners.iter_mut().rev() {
-                let listener = listener.as_mut().unwrap();
-                listener(event, DispatchPhase::Bubble, self, cx);
-                if !cx.propagate_event {
-                    break;
-                }
-            }
-        }
-
-        self.rendered_frame.mouse_listeners = mouse_listeners;
+        crate::fast::unwind::dispatch_to_mouse_listeners(self, event, cx);
 
         if cx.has_active_drag() {
             if event.is::<MouseMoveEvent>() {
@@ -7432,6 +7416,7 @@ impl Window {
         if event.is::<MouseUpEvent>() && self.captured_hitbox.is_some() {
             self.captured_hitbox = None;
         }
+        crate::fast::unwind::end_mouse_dispatch(self);
 
         // Runs after the listeners so that a drag they start takes effect in this event. Resolving
         // the cursor any earlier would briefly select whatever is under the pointer instead.
@@ -8003,6 +7988,7 @@ impl Window {
             .global_action_listeners
             .remove(&action.as_any().type_id())
         {
+            crate::fast::unwind::actions_taken(cx, action, &global_listeners);
             for listener in &global_listeners {
                 #[cfg(feature = "profiler")]
                 self.window_profiler.begin_action_handler(action, cx);
@@ -8022,6 +8008,7 @@ impl Window {
 
             cx.global_action_listeners
                 .insert(action.as_any().type_id(), global_listeners);
+            crate::fast::unwind::actions_returned(cx);
         }
 
         if !cx.propagate_event {
@@ -8080,6 +8067,7 @@ impl Window {
             .global_action_listeners
             .remove(&action.as_any().type_id())
         {
+            crate::fast::unwind::actions_taken(cx, action, &global_listeners);
             for listener in global_listeners.iter().rev() {
                 cx.propagate_event = false; // Actions stop propagation by default during the bubble phase
 
@@ -8101,6 +8089,7 @@ impl Window {
 
             cx.global_action_listeners
                 .insert(action.as_any().type_id(), global_listeners);
+            crate::fast::unwind::actions_returned(cx);
         }
     }
 

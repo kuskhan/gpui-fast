@@ -555,6 +555,15 @@ pub(crate) fn end_offset_reads() {
     });
 }
 
+/// Ends every recording left open by a draw that did not finish.
+pub(crate) fn abandon_offset_reads() {
+    OFFSET_READS.with_borrow_mut(|log| {
+        log.recordings = 0;
+        log.reads.clear();
+        log.epoch += 1;
+    });
+}
+
 /// Tells any recording that is open that `reads` were read again, as they
 /// are when a subtree built from them is reused, returning the stretch of
 /// the log they took up.

@@ -51,6 +51,7 @@ pub(crate) mod rounded_clip_scene;
 pub(crate) mod scene;
 pub(crate) mod splice;
 pub(crate) mod stats;
+pub(crate) mod unwind;
 pub(crate) mod text;
 pub(crate) mod text_style;
 pub(crate) mod tracked_entities;

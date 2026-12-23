@@ -1076,6 +1076,7 @@ pub struct App {
     /// accesskit APIs will be called when this flag is set.
     pub(crate) accessibility_force_disabled: bool,
     pending_updates: usize,
+    pub(crate) fast_unwind: crate::fast::unwind::AppUnwind,
     quit_mode: QuitMode,
     quitting: bool,
 
@@ -1128,6 +1129,7 @@ impl App {
                 mode: GpuiMode::Production,
                 actions: Rc::new(ActionRegistry::default()),
                 pending_updates: 0,
+                fast_unwind: crate::fast::unwind::AppUnwind::default(),
                 active_drag: None,
                 platform_owned_drag: None,
                 background_executor,
@@ -3275,6 +3277,7 @@ impl App {
             .global_action_listeners
             .remove(&action.as_any().type_id())
         {
+            crate::fast::unwind::actions_taken(self, action, &global_listeners);
             for listener in &global_listeners {
                 listener(action.as_any(), DispatchPhase::Capture, self);
                 if !self.propagate_event {
@@ -3290,6 +3293,7 @@ impl App {
 
             self.global_action_listeners
                 .insert(action.as_any().type_id(), global_listeners);
+            crate::fast::unwind::actions_returned(self);
         }
 
         if self.propagate_event
@@ -3297,6 +3301,7 @@ impl App {
                 .global_action_listeners
                 .remove(&action.as_any().type_id())
         {
+            crate::fast::unwind::actions_taken(self, action, &global_listeners);
             for listener in global_listeners.iter().rev() {
                 listener(action.as_any(), DispatchPhase::Bubble, self);
                 if !self.propagate_event {
@@ -3312,6 +3317,7 @@ impl App {
 
             self.global_action_listeners
                 .insert(action.as_any().type_id(), global_listeners);
+            crate::fast::unwind::actions_returned(self);
         }
     }
 
@@ -3992,8 +3998,9 @@ pub struct GpuiBorrow<'a, T> {
 
 impl<'a, T: 'static> GpuiBorrow<'a, T> {
     fn new(inner: Entity<T>, app: &'a mut App) -> Self {
-        app.start_update();
+        // A second borrow panics here, before it has raised the update count.
         let lease = app.entities.lease(&inner);
+        app.start_update();
         Self {
             guard: DropGuard::new((lease, app), |(lease, app)| {
                 app.notify(lease.id);

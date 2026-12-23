@@ -266,6 +266,19 @@ impl App {
         }
     }
 
+    /// Ends every recording a draw that did not finish left open, with nothing
+    /// to show for it.
+    pub(crate) fn abandon_recordings(&mut self) {
+        self.dependencies.nested.clear();
+        self.dependencies.global_read_log.borrow_mut().clear();
+        self.dependencies.state_read_log.borrow_mut().clear();
+        self.dependencies.pending = Rc::default();
+        self.entities.access_log.recordings.set(0);
+        self.entities.access_log.access_log.borrow_mut().clear();
+        self.entities.mark_access_boundary();
+        crate::fast::layers::invalidate::abandon_offset_reads();
+    }
+
     /// Ends `recording`, returning what was read while it was open: all of
     /// it, and what was read outside the recordings nested in it.
     pub(crate) fn finish_recording_dependencies(

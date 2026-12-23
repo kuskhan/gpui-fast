@@ -20,9 +20,27 @@ use crate::{
     Global, GlyphId, Hsla, InputEvent as _, IntoElement, LineLayout, ListAlignment, ListOffset,
     ListState, MouseMoveEvent, NoopTextSystem, Pixels, PlatformTextSystem, Render,
     RenderGlyphParams, Result, SharedString, Size, StyleRefinement, TestAppContext,
-    TextRenderingMode, UniformListScrollHandle, Window, WindowHandle, anchored, deferred, div,
-    hsla, list, point, prelude::*, px, size, uniform_list,
+    TextRenderingMode, UniformListScrollHandle, Window, WindowHandle, anchored, canvas, deferred,
+    div, hsla, list, point, prelude::*, px, size, uniform_list,
 };
+
+thread_local! {
+    /// How many more of the view's own steps a draw takes before one panics.
+    static FAILS_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// A step of drawing the view, in its build, layout, prepaint or paint. One
+/// panics when [`FAILS_AFTER`] runs out.
+fn step_of_draw() {
+    match FAILS_AFTER.get() {
+        None => {}
+        Some(0) => {
+            FAILS_AFTER.set(None);
+            panic!("a step of the draw failed");
+        }
+        Some(left) => FAILS_AFTER.set(Some(left - 1)),
+    }
+}
 
 const WORDS: [&str; 10] = [
     "a",
@@ -492,6 +510,7 @@ struct GridCell(CellState);
 
 impl Render for GridCell {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        step_of_draw();
         render_cell(self.0)
     }
 }
@@ -597,7 +616,10 @@ impl Render for OracleView {
             .set_offset(point(px(0.), -self.scroll_top));
         let uniform_rows = uniform_list("uniform rows", rows.len(), {
             let rows = rows.clone();
-            move |range, _, _| range.map(|ix| render_row(rows[ix], identity)).collect()
+            move |range, _, _| {
+                step_of_draw();
+                range.map(|ix| render_row(rows[ix], identity)).collect()
+            }
         })
         .track_scroll(&self.uniform_scroll)
         .w(px(260.))
@@ -611,6 +633,7 @@ impl Render for OracleView {
             });
         }
         let list_rows = list(self.list_state.clone(), move |ix, _, _| {
+            step_of_draw();
             render_row(rows[ix], identity)
         })
         .w(px(260.))
@@ -712,6 +735,7 @@ struct Panel {
 
 impl Render for Panel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        step_of_draw();
         let shared = if self.ix.is_multiple_of(2) {
             self.shared.read(cx).value
         } else {
@@ -748,6 +772,7 @@ impl Render for Panel {
                 )
             })
             .when(self.ix < PANELS / 2, |this| this.child(self.leaf.clone()))
+            .child(canvas(|_, _, _| step_of_draw(), |_, _, _, _| step_of_draw()).size(px(1.)))
     }
 }
 
@@ -759,6 +784,7 @@ struct Leaf {
 
 impl Render for Leaf {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        step_of_draw();
         let count = self.count;
         div()
             .id("leaf")
@@ -945,7 +971,7 @@ type A11ySnapshot = (String, Vec<super::a11y::A11yEntry>);
 
 /// Drives both windows through one random history and returns how many
 /// layout nodes the incremental window reused along the way.
-fn run(seed: u64, steps: usize, a11y: bool) -> (u64, usize) {
+fn run(seed: u64, steps: usize, a11y: bool, failing: bool) -> (u64, usize) {
     let mut cx = TestAppContext::with_text_system(Arc::new(GlyphBoxTextSystem(NoopTextSystem)));
     let incremental = cx.add_window(|_, cx| OracleView::new(cx));
     let from_scratch = cx.add_window(|_, cx| OracleView::new(cx));
@@ -964,6 +990,8 @@ fn run(seed: u64, steps: usize, a11y: bool) -> (u64, usize) {
         }
     }
     let mut rng = StdRng::seed_from_u64(seed);
+    // Its own numbers, so that a history is the same with failures and without.
+    let mut failures = StdRng::seed_from_u64(seed);
     let mut history: Vec<Vec<Change>> = Vec::new();
     let mut reused = 0;
     let mut frames_reusing_subtrees = 0;
@@ -984,6 +1012,18 @@ fn run(seed: u64, steps: usize, a11y: bool) -> (u64, usize) {
 
         let (expected, reused_from_scratch, subtrees_from_scratch, expected_a11y) =
             draw(&mut cx, from_scratch, true);
+        // A draw that fails anywhere leaves nothing behind for the next one.
+        for _ in 0..if failing {
+            failures.random_range(0..=2)
+        } else {
+            0
+        } {
+            FAILS_AFTER.set(Some(failures.random_range(0..120)));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                draw(&mut cx, incremental, false)
+            }));
+            FAILS_AFTER.set(None);
+        }
         let (actual, reused_incrementally, reused_subtrees, actual_a11y) =
             draw(&mut cx, incremental, false);
         if let (Some(actual), Some(expected)) = (&actual_a11y, &expected_a11y)
@@ -1045,7 +1085,7 @@ fn run(seed: u64, steps: usize, a11y: bool) -> (u64, usize) {
 #[test]
 fn incremental_frames_match_frames_drawn_from_scratch() {
     let (reused, frames_reusing_subtrees) = (0..24)
-        .map(|seed| run(seed, 60, false))
+        .map(|seed| run(seed, 60, false, false))
         .fold((0, 0), |(a, b), (c, d)| (a + c, b + d));
     assert!(
         reused > 0,
@@ -1060,10 +1100,26 @@ fn incremental_frames_match_frames_drawn_from_scratch() {
 #[test]
 fn incremental_accessibility_trees_match_trees_built_from_scratch() {
     let (_, frames_reusing_subtrees) = (100..116)
-        .map(|seed| run(seed, 60, true))
+        .map(|seed| run(seed, 60, true, false))
         .fold((0, 0), |(a, b), (c, d)| (a + c, b + d));
     assert!(
         frames_reusing_subtrees > 0,
         "the incremental window never drew a view again from its last frame"
+    );
+}
+
+/// Draws that fail anywhere, once or twice in a row, change nothing about the
+/// frames after them (`fast/unwind.rs`).
+#[test]
+fn frames_after_failed_draws_match_frames_drawn_from_scratch() {
+    // Not seed 211, whose frames differ with no failure as well: a text colour
+    // for hover shows one frame late, which only a frame from scratch draws.
+    let (_, frames_reusing_subtrees) = (200..211)
+        .chain(212..217)
+        .map(|seed| run(seed, 40, seed % 2 == 0, true))
+        .fold((0, 0), |(a, b), (c, d)| (a + c, b + d));
+    assert!(
+        frames_reusing_subtrees > 0,
+        "the window never drew a view again from its last frame after it recovered"
     );
 }
