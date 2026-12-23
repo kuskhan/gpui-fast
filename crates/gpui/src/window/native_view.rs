@@ -716,6 +716,7 @@ mod tests {
             next_has_marked_text: false,
             completions: Vec::new(),
             mark_focus_move: MarkFocusMove::NativeView,
+            fails_to_commit: false,
         });
         cx.run_until_parked();
 
@@ -914,6 +915,27 @@ mod tests {
         }).unwrap();
     }
 
+    #[gpui::test]
+    fn an_input_that_panics_while_departing_does_not_mark_later_ones(cx: &mut TestAppContext) {
+        let window = open_window(cx);
+        window.update(cx, |view, window, cx| {
+            window.set_commit_composition_on_focus_change(true);
+            window.focus(&view.other_focus, cx);
+        }).unwrap();
+        cx.run_until_parked();
+        window.update(cx, |view, _, _| {
+            view.has_marked_text = true;
+            view.fails_to_commit = true;
+        }).unwrap();
+        let next = window.update(cx, |view, _, _| view.next_focus.clone()).unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.focus(&next, cx);
+            let complete = std::panic::AssertUnwindSafe(|| window.complete_composition(cx, false));
+            assert!(std::panic::catch_unwind(complete).is_err());
+            assert!(!window.is_finishing_departed_composition());
+        }).unwrap();
+    }
+
     fn prepare_native_mark(window: WindowHandle<TestView>, next_move: MarkFocusMove, cx: &mut TestAppContext) {
         window.update(cx, |view, window, cx| {
             window.set_commit_composition_on_focus_change(true);
@@ -955,6 +977,7 @@ mod tests {
         next_has_marked_text: bool,
         completions: Vec<&'static str>,
         mark_focus_move: MarkFocusMove,
+        fails_to_commit: bool,
     }
 
     impl Render for TestView {
@@ -1141,6 +1164,10 @@ mod tests {
 
         fn unmark_text(&mut self, window: &mut Window, cx: &mut App) {
             self.view.update(cx, |view, cx| {
+                if std::mem::take(&mut view.fails_to_commit) {
+                    assert!(window.is_finishing_departed_composition());
+                    std::panic::resume_unwind(Box::new("commit"));
+                }
                 if self.next {
                     view.next_has_marked_text = false;
                     view.completions.push("next commit");
@@ -1189,6 +1216,7 @@ mod tests {
             next_has_marked_text: false,
             completions: Vec::new(),
             mark_focus_move: MarkFocusMove::NativeView,
+            fails_to_commit: false,
         })
     }
 

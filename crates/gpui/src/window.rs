@@ -1652,7 +1652,7 @@ pub struct Window {
     focus_enabled: bool,
     commit_composition_on_focus_change: bool,
     composition_ends: VecDeque<(FocusId, crate::CompositionEnd, bool)>,
-    finishing_departed_composition: bool,
+    finishing_departed_composition: Rc<Cell<bool>>,
     composition_flush_scheduled: bool,
     /// Incremented every time focus moves. Used to invalidate a
     /// pending keyboard activation state when focus changes.
@@ -2866,7 +2866,7 @@ impl Window {
             focus_enabled: true,
             commit_composition_on_focus_change: false,
             composition_ends: VecDeque::new(),
-            finishing_departed_composition: false,
+            finishing_departed_composition: Rc::default(),
             composition_flush_scheduled: false,
             focus_generation: 0,
             pending_input: None,
@@ -3151,7 +3151,7 @@ impl Window {
     /// lost focus. A handler that forwards native events to another focused input can use
     /// this to finish its own composition without forwarding to the incoming input.
     pub fn is_finishing_departed_composition(&self) -> bool {
-        self.finishing_departed_composition
+        self.finishing_departed_composition.get()
     }
 
     fn request_composition_end(&mut self, end: crate::CompositionEnd, on_focus_change: bool, cx: &mut App) {
@@ -3210,9 +3210,13 @@ impl Window {
             // commit the marked text a second time through its native callback.
             let retry = selected.is_none() && can_defer;
             if let Some(input) = selected {
-                let previous = std::mem::replace(&mut self.finishing_departed_composition, self.focus != Some(focus));
+                // Put back by a guard: an input that panics here must not leave
+                // every later composition looking like a departing one's.
+                let finishing = self.finishing_departed_composition.clone();
+                let previous = finishing.replace(self.focus != Some(focus));
+                let restore = gpui_util::defer(move || finishing.set(previous));
                 let finished = input.finish_composition_during_update(end, self, cx);
-                self.finishing_departed_composition = previous;
+                drop(restore);
                 if finished {
                     self.platform_window.discard_native_marked_text();
                     changed = true;
