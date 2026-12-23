@@ -123,6 +123,12 @@ where
             })
     }
 
+    /// For `crate::fast::unwind`: what a callback that unwound left.
+    fn put_back(&self, key: &EmitterKey, left: &mut BTreeMap<usize, Subscriber<Callback>>) {
+        let subscribers = &mut self.0.borrow_mut().subscribers;
+        subscribers.entry(key.clone()).or_default().append(left);
+    }
+
     /// Call the given callback for each subscriber to the given emitter.
     /// If the callback returns false, the subscriber is removed.
     pub(crate) fn retain<F>(&self, emitter: &EmitterKey, mut f: F)
@@ -140,7 +146,11 @@ where
             return;
         };
 
-        subscribers.retain(|_, subscriber| subscriber.retain(&mut f));
+        crate::fast::unwind::run_taken(
+            &mut subscribers,
+            |subscribers| subscribers.retain(|_, subscriber| subscriber.retain(&mut f)),
+            |left| self.put_back(emitter, left),
+        );
         let mut lock = self.0.borrow_mut();
 
         if subscribers.is_empty() {
@@ -238,7 +248,11 @@ impl<Callback: 'static> SingleSubscriberSet<Callback> {
     /// Invokes each active callback, removing subscriptions for which `f` returns false.
     pub(crate) fn retain(&self, mut f: impl FnMut(&mut Callback) -> bool) {
         let mut subscribers = mem::take(&mut self.0.borrow_mut().subscribers);
-        subscribers.retain(|_, subscriber| subscriber.retain(&mut f));
+        crate::fast::unwind::run_taken(
+            &mut subscribers,
+            |subscribers| subscribers.retain(|_, subscriber| subscriber.retain(&mut f)),
+            |left| self.0.borrow_mut().subscribers.append(left),
+        );
         self.0.borrow_mut().subscribers.append(&mut subscribers);
     }
 }

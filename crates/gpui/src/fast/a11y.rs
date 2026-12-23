@@ -199,6 +199,15 @@ impl A11yLog {
     }
 }
 
+/// Forgets the frame being logged, which will not be finished, so that nothing
+/// is drawn again from it.
+pub(crate) fn abandon_frame(window: &mut Window) {
+    let log = &mut window.a11y.nodes.fast;
+    log.recording = false;
+    log.diverged = false;
+    log.preserve_next_pop = false;
+}
+
 /// Starts logging a frame in which accessibility is active, keeping what
 /// the last frame left that is about to be cleared: the bounds of its
 /// nodes, its action listeners and, in debug builds, where its nodes came

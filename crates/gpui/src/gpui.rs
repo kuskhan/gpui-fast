@@ -344,10 +344,7 @@ where
     where
         G: Global,
     {
-        let mut global = self.borrow_mut().lease_global::<G>();
-        let result = f(&mut global, self);
-        self.borrow_mut().end_global_lease(global);
-        result
+        crate::fast::unwind::update_global(self, f)
     }
 
     fn update_default_global<G, R>(&mut self, f: impl FnOnce(&mut G, &mut Self) -> R) -> R

@@ -13,7 +13,8 @@
 //! way out but `catch_unwind` cannot stop it.
 //!
 //! The entity and window come back as the unwind left them: the dropped event's
-//! changes up to that point stay, as in any partly applied event.
+//! changes up to that point stay, as in any partly applied event. What a window
+//! was in the middle of, a draw or a dispatch, `fast/unwind.rs` puts right.
 
 use super::{App, Window, WindowId, entity_map::LeaseInner};
 use crate::EntityId;
@@ -28,6 +29,9 @@ pub(super) struct UpdateCount<'a> {
 impl Drop for UpdateCount<'_> {
     fn drop(&mut self) {
         self.cx.pending_updates -= 1;
+        if self.cx.pending_updates == 0 {
+            crate::fast::unwind::update_over(self.cx);
+        }
     }
 }
 
@@ -73,6 +77,7 @@ impl Drop for WindowLease<'_> {
                 }
             }
         }
+        crate::fast::unwind::interrupted(&mut window);
         if let Some(slot) = self.cx.windows.get_mut(self.window_id) {
             slot.replace(window);
         }
