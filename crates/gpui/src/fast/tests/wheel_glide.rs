@@ -271,3 +271,158 @@ fn a_glide_keeps_the_modifiers_held_now(cx: &mut TestAppContext) {
     assert_eq!(held, Modifiers::shift());
     assert_eq!(after, held);
 }
+
+/// Two pages side by side, each scrolling on its own.
+struct Panes([ScrollHandle; 2]);
+
+impl Render for Panes {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_row()
+            .children(self.0.iter().enumerate().map(|(ix, handle)| {
+                div()
+                    .id(ix)
+                    .w(px(100.))
+                    .h_full()
+                    .overflow_y_scroll()
+                    .track_scroll(handle)
+                    .children((0..400).map(|_| div().h(px(20.)).flex_none()))
+            }))
+    }
+}
+
+#[crate::test]
+fn a_notch_stays_in_the_pane_where_it_was_turned(cx: &mut TestAppContext) {
+    let whole = distance(cx, 3.);
+    let handles = [ScrollHandle::new(), ScrollHandle::new()];
+    let window = cx.add_window({
+        let handles = handles.clone();
+        |window, _| {
+            window.wheel_glide.enabled = true;
+            Panes(handles)
+        }
+    });
+    let send = |cx: &mut TestAppContext, input: PlatformInput| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.dispatch_event(input, cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+    };
+    let turn = |x: f32| {
+        PlatformInput::Scroll(ScrollEvent {
+            position: point(px(x), px(50.)),
+            delta: ScrollDelta::Lines(point(0., -3.)),
+            ..Default::default()
+        })
+    };
+    let frame = |cx: &mut TestAppContext| {
+        cx.executor().advance_clock(FRAME);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+    };
+    let y = |ix: usize| -f32::from(handles[ix].offset().y);
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+
+    send(cx, turn(50.));
+    frame(cx);
+    let over_the_other = point(px(150.), px(50.));
+    send(
+        cx,
+        PlatformInput::MouseMove(crate::MouseMoveEvent {
+            position: over_the_other,
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }),
+    );
+    let first = y(0);
+    frame(cx);
+    assert!(
+        y(0) > first,
+        "the first pane goes on: {} from {first}",
+        y(0)
+    );
+    assert_eq!(y(1), 0., "the one under the pointer now stays");
+    let pointer = cx
+        .update_window(window.into(), |_, window, _| window.mouse_position())
+        .unwrap();
+    assert_eq!(
+        pointer, over_the_other,
+        "the pointer is where the user moved it"
+    );
+
+    // A notch there glides in that pane, beside the first one's.
+    send(cx, turn(150.));
+    for _ in 0..=DURATION.as_millis() / FRAME.as_millis() {
+        frame(cx);
+    }
+    assert!(close(y(0), whole), "{} of {whole}", y(0));
+    assert!(close(y(1), whole), "{} of {whole}", y(1));
+}
+
+#[crate::test]
+fn a_notch_turned_while_the_pointer_moves_adds_its_whole_distance(cx: &mut TestAppContext) {
+    let whole = distance(cx, 9.);
+    let mut wheel = Wheel::new(cx);
+    for ix in 0..3 {
+        wheel
+            .cx
+            .update_window(wheel.window.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::Scroll(ScrollEvent {
+                        position: point(px(50. + ix as f32), px(50.)),
+                        delta: ScrollDelta::Lines(point(0., -3.)),
+                        ..Default::default()
+                    }),
+                    cx,
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            wheel.frame(),
+            1,
+            "one callback a frame, however many glides"
+        );
+    }
+    wheel.settle();
+    assert!(close(wheel.y(), whole), "{} of {whole}", wheel.y());
+}
+
+#[crate::test]
+fn a_notch_turned_back_a_little_further_on_ends_the_first(cx: &mut TestAppContext) {
+    let line = distance(cx, 1.);
+    let mut wheel = Wheel::new(cx);
+    let turn = |wheel: &mut Wheel, x: f32, lines: f32| {
+        wheel
+            .cx
+            .update_window(wheel.window.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::Scroll(ScrollEvent {
+                        position: point(px(x), px(50.)),
+                        delta: ScrollDelta::Lines(point(0., lines)),
+                        ..Default::default()
+                    }),
+                    cx,
+                )
+            })
+            .unwrap();
+        wheel.frame();
+    };
+    turn(&mut wheel, 50., -30.);
+    let start = wheel.y();
+    turn(&mut wheel, 51., 1.);
+    let mut last = start;
+    for _ in 0..=DURATION.as_millis() / FRAME.as_millis() {
+        assert!(wheel.y() <= last, "{} after {last}", wheel.y());
+        last = wheel.y();
+        wheel.frame();
+    }
+    let back = start - wheel.y();
+    assert!(close(back, line), "{back} back, of {line}");
+}

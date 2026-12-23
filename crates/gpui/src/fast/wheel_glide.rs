@@ -6,12 +6,18 @@
 //! instead, so every listener keeps its own position maths and ends where it
 //! would have. Precise deltas (a trackpad's) pass through unchanged.
 //!
+//! A notch scrolls what was under the pointer as the wheel turned. Its later
+//! slices go to that place too, wherever the pointer is by then, and a notch
+//! turned somewhere else glides beside it. One turned the other way ends what
+//! is left on that axis everywhere.
+//!
 //! Only macOS turns this on. Windows and X11 also report touchpads in lines, in
 //! steps finer than a notch, and `ScrollEvent` cannot tell the two apart.
 
 use std::time::Duration;
 
 use gpui_scheduler::Instant;
+use smallvec::SmallVec;
 
 use crate::{
     App, DispatchEventResult, Modifiers, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent,
@@ -29,7 +35,8 @@ const HEAD_START: Duration = Duration::from_millis(8);
 /// A window's gliding notches.
 pub(crate) struct WheelGlide {
     pub(crate) enabled: bool,
-    glide: Option<Glide>,
+    /// One for each place the wheel turned at, and what was held there.
+    glides: Vec<Glide>,
     /// The next scroll dispatched is a slice of the glide, not a new notch.
     stepping: bool,
     /// A next-frame callback is pending.
@@ -38,6 +45,7 @@ pub(crate) struct WheelGlide {
 
 /// A glide in lines: from `from` at `start` to `to`, `done` of it dispatched.
 struct Glide {
+    position: Point<Pixels>,
     modifiers: Modifiers,
     start: Instant,
     from: Point<f32>,
@@ -53,7 +61,7 @@ impl Default for WheelGlide {
                 target_os = "macos",
                 not(any(test, feature = "test-support"))
             )),
-            glide: None,
+            glides: Vec::new(),
             stepping: false,
             scheduled: false,
         }
@@ -76,6 +84,23 @@ impl Glide {
             self.from.x + (self.to.x - self.from.x) * eased,
             self.from.y + (self.to.y - self.from.y) * eased,
         )
+    }
+
+    /// Takes the part not dispatched yet at `now`.
+    fn slice(&mut self, now: Instant) -> Point<f32> {
+        let at = self.at(now);
+        at - std::mem::replace(&mut self.done, at)
+    }
+
+    /// Ends an axis that `lines`, turned somewhere else, turns the other way.
+    fn turn_back(&mut self, lines: Point<f32>, now: Instant) {
+        let at = self.at(now);
+        if (self.to.x - at.x) * lines.x < 0. {
+            (self.from.x, self.to.x) = (at.x, at.x);
+        }
+        if (self.to.y - at.y) * lines.y < 0. {
+            (self.from.y, self.to.y) = (at.y, at.y);
+        }
     }
 
     /// Adds a notch turned at `now`. An axis turned the other way heads off from
@@ -115,29 +140,34 @@ pub(crate) fn dispatch(
     if lines == Point::default() {
         return None;
     }
-    // Shift scrolls sideways, so what is left keeps the modifiers it began with.
-    if (window.wheel_glide.glide.as_ref()).is_some_and(|glide| glide.modifiers != scroll.modifiers)
-    {
-        land(window, cx);
-    }
 
     let now = cx.background_executor().now();
-    let glide = window.wheel_glide.glide.get_or_insert_with(|| Glide {
-        modifiers: scroll.modifiers,
-        start: now,
-        from: Point::default(),
-        to: Point::default(),
-        done: Point::default(),
+    let (position, modifiers) = (scroll.position, scroll.modifiers);
+    let glides = &mut window.wheel_glide.glides;
+    // Shift scrolls sideways, so a notch turned with it glides apart as well.
+    let same = |glide: &Glide| glide.position == position && glide.modifiers == modifiers;
+    for glide in glides.iter_mut().filter(|glide| !same(glide)) {
+        glide.turn_back(lines, now);
+    }
+    let ix = glides.iter().position(same).unwrap_or_else(|| {
+        glides.push(Glide {
+            position,
+            modifiers,
+            start: now,
+            from: Point::default(),
+            to: Point::default(),
+            done: Point::default(),
+        });
+        glides.len() - 1
     });
-    glide.add(lines, now);
-    let slice = glide.at(now) - glide.done;
-    glide.done = glide.at(now);
+    glides[ix].add(lines, now);
+    let slice = glides[ix].slice(now);
     schedule(window);
     Some(dispatch_slice(
         window,
         slice,
-        scroll.position,
-        scroll.modifiers,
+        position,
+        modifiers,
         scroll.touch_phase,
         cx,
     ))
@@ -168,46 +198,57 @@ fn schedule(window: &mut Window) {
     }
 }
 
-/// Dispatches the part of the glide that has passed since the last frame.
+/// Dispatches the part of each glide that has passed since the last frame.
 fn step(window: &mut Window, cx: &mut App) {
     window.wheel_glide.scheduled = false;
     let now = cx.background_executor().now();
-    let Some(glide) = &mut window.wheel_glide.glide else {
-        return;
-    };
-    let slice = glide.at(now) - glide.done;
-    glide.done = glide.at(now);
-    let modifiers = glide.modifiers;
-    if glide.finished(now) {
-        window.wheel_glide.glide = None;
-    } else {
+    let mut slices: SmallVec<[Slice; 2]> = SmallVec::new();
+    window.wheel_glide.glides.retain_mut(|glide| {
+        slices.push((glide.slice(now), glide.position, glide.modifiers));
+        !glide.finished(now)
+    });
+    if !window.wheel_glide.glides.is_empty() {
         schedule(window);
     }
-    dispatch_later_slice(window, slice, modifiers, cx);
+    dispatch_later_slices(window, slices, cx);
 }
 
-/// Dispatches all that is left of the glide.
+/// Dispatches all that is left of the glides.
 fn land(window: &mut Window, cx: &mut App) {
-    if let Some(glide) = window.wheel_glide.glide.take() {
-        dispatch_later_slice(window, glide.to - glide.done, glide.modifiers, cx);
-    }
+    let left = std::mem::take(&mut window.wheel_glide.glides);
+    let slices = left
+        .into_iter()
+        .map(|glide| (glide.to - glide.done, glide.position, glide.modifiers));
+    dispatch_later_slices(window, slices, cx);
 }
 
-/// Dispatches a slice under the pointer's present place. The modifiers held
-/// now stay the window's own.
-fn dispatch_later_slice(
+/// Some lines, where the wheel turned and the modifiers held then.
+type Slice = (Point<f32>, Point<Pixels>, Modifiers);
+
+/// Dispatches slices where their notches were turned. The pointer and the
+/// modifiers held now stay the window's own.
+fn dispatch_later_slices(
     window: &mut Window,
-    slice: Point<f32>,
-    modifiers: Modifiers,
+    slices: impl IntoIterator<Item = Slice>,
     cx: &mut App,
 ) {
-    if slice == Point::default() {
-        return;
+    for (slice, position, modifiers) in slices {
+        if slice == Point::default() {
+            continue;
+        }
+        let (pointer, held) = (window.mouse_position, window.modifiers);
+        // Set beforehand, so that the event moves neither: views that read
+        // them are drawn again when they change.
+        window.mouse_position = position;
+        window.modifiers = modifiers;
+        dispatch_slice(window, slice, position, modifiers, TouchPhase::Moved, cx);
+        window.modifiers = held;
+        if window.mouse_position == position && pointer != position {
+            window.mouse_position = pointer;
+            window.mouse_hit_test = crate::fast::pointer::hit_test(window, &window.rendered_frame);
+            window.reset_cursor_style(cx);
+        }
     }
-    let held = window.modifiers;
-    let position = window.mouse_position;
-    dispatch_slice(window, slice, position, modifiers, TouchPhase::Moved, cx);
-    window.modifiers = held;
 }
 
 fn dispatch_slice(
